@@ -7,7 +7,7 @@ One job: turn a screenshot into a safe one. The app and the command-line tool bo
 | Order | Step | Module | Status |
 |---|---|---|---|
 | 1 | read: OCR every word, with its box, in two passes. Windows OCR reads the whole image; then the line model reads again the parts of lines that may hold secrets, and the areas no word covers (`src/ink.rs` finds them), with Windows OCR enlarged as a fallback | `src/read.rs`, `src/ink.rs`, `src/model.rs` | done ([0008](../../docs/decisions/0008-windows-ocr-with-second-pass.md), [0009](../../docs/decisions/0009-line-model-for-code-text.md)) |
-| 2 | detect: rules mark sensitive text in the words read, and the boxes to cover. Words are joined into runs of text, look-alikes cleaned, and each rule matches a value's shape | `src/detect/` | emails, keys of known formats and private keys ([0010](../../docs/decisions/0010-rules-match-shapes-in-joined-text.md)); IP addresses, card and phone numbers ([0012](../../docs/decisions/0012-numbers-count-by-shape-and-context.md)) |
+| 2 | detect: rules mark sensitive text in the words read, and the boxes to cover. Words are joined into runs of text, look-alikes cleaned, and each rule matches a value's shape | `src/detect/` | emails, keys of known formats and private keys ([0010](../../docs/decisions/0010-rules-match-shapes-in-joined-text.md)); IP addresses, card and phone numbers ([0012](../../docs/decisions/0012-numbers-count-by-shape-and-context.md)); passwords and other named secrets, logins in URLs, the user's own words ([0013](../../docs/decisions/0013-names-give-secrets-away.md)) |
 | 3 | burn: solid-fill the boxes, encode a fresh PNG | `src/burn.rs` | not started |
 | 4 | verify: read the output again, confirm nothing covered is readable | `src/verify.rs` | not started |
 
@@ -18,6 +18,7 @@ Rust module names can't start with a digit, so order lives in this table instead
 - An image's RGBA pixels (`image::RgbaImage`). Decoding files or reading the clipboard is the caller's job.
 - The line model, built into the library from [models/](models/CONTEXT.md) at compile time.
 - `onnxruntime.dll`, ONNX Runtime 1.17 or later, which runs the line model. It's loaded from next to the program, or from the full path in the `SNIPSCRUB_ONNXRUNTIME` environment variable, never by bare name: Windows keeps its own copy in System32 (1.17 on Windows 11), which Windows Update can change. For development, take `lib\onnxruntime.dll` from Microsoft's `onnxruntime-win-x64-<version>.zip` ([releases](https://github.com/microsoft/onnxruntime/releases)), or `onnxruntime\capi\onnxruntime.dll` from the `onnxruntime` Python package, and copy it into `target\release` and `target\debug`. `Reader::windows_only()` reads without it.
+- The user's own words, as a `WordList` (empty if there are none). Where they're kept is the caller's job.
 - Reference: [docs/decisions/0004](../../docs/decisions/0004-v0-1-detects-a-short-list.md) (what to detect), [0005](../../docs/decisions/0005-solid-fill-redaction.md) (how to redact).
 
 Do NOT load: `crates/cli/`, `eval/`.
@@ -30,7 +31,7 @@ Do NOT load: `crates/cli/`, `eval/`.
 
 ## Adding a rule
 
-1. Add a file to `src/detect/` with `pub(super) fn find(text: &Text) -> Vec<Match>`, which sees one run of text, as `email.rs` and `keys.rs` do. `number.rs` reads digits the way the OCR returns them. A rule for values that span lines takes every run and returns `Hit`s, as `private_key.rs` does. A new key format is one more entry in `FORMATS` in `keys.rs`.
+1. Copy [_templates/detector.rs](../../_templates/detector.rs) to `src/detect/`. Its `find` sees one run of text, as `email.rs` and `keys.rs` do. `number.rs` reads digits the way the OCR returns them. A rule for values that span lines takes every run and returns `Hit`s, as `private_key.rs` does. A new key format is one more entry in `FORMATS` in `keys.rs`, and a new name for a secret one in `NAMES` in `named.rs`.
 2. Add it to `RULES` in `src/detect/mod.rs`, and list it in the module's doc comment.
 3. Test it with lines built by the `testing` helpers in `mod.rs`. Build anything shaped like a secret at run time (`testing::key`), so no secret scanner flags the source.
 4. Add the label it covers to `RULED` in `eval/src/detect.rs`, run `snipscrub-eval detect` on both test sets and record the numbers in `docs/plan.md`.

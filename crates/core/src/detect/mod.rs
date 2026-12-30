@@ -9,23 +9,29 @@
 //! inside a key doesn't stop it being found (docs/decisions/0008, 0010).
 //!
 //! One rule per file: `email`, `keys` (keys and tokens with a known format),
-//! `private_key`, `ip`, `card` and `phone`. The last three share `number`,
-//! which reads digits.
+//! `private_key`, `ip`, `card`, `phone`, `login` (URLs and connection
+//! strings with a password in them), `named` (secrets that only their name
+//! gives away) and `word_list` (the user's own words). `number` reads digits
+//! for the rules that match them.
 
 mod card;
 mod clean;
 mod email;
 mod ip;
 mod keys;
+mod login;
+mod named;
 mod number;
 mod phone;
 mod private_key;
+mod word_list;
 
 use std::ops::Range;
 
 use crate::{Line, Pass, Reading, Rect, Word};
 
 pub use clean::clean;
+pub use word_list::WordList;
 
 /// Gaps between two words, in line heights, under which Windows OCR split
 /// one piece of text in two: under `TIGHT` always, and under `GLUED` when a
@@ -55,8 +61,15 @@ const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
 const SOFT: char = '\u{2009}';
 
 /// The rules that see one run of text at a time.
-const RULES: &[fn(&Text) -> Vec<Match>] =
-    &[email::find, keys::find, ip::find, card::find, phone::find];
+const RULES: &[fn(&Text) -> Vec<Match>] = &[
+    email::find,
+    keys::find,
+    ip::find,
+    card::find,
+    phone::find,
+    login::find,
+    named::find,
+];
 
 /// Sensitive text a rule found, and the boxes to cover.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,19 +83,21 @@ pub struct Finding {
     pub rects: Vec<Rect>,
 }
 
-/// Runs every rule over everything the read step found.
-pub fn detect(reading: &Reading) -> Vec<Finding> {
+/// Runs every rule over everything the read step found, and looks for the
+/// user's own words.
+pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
-        for find in RULES {
-            hits.extend(find(text).into_iter().map(|found| Hit {
-                rule: found.rule,
-                parts: vec![(run, found.chars)],
-                boxes: None,
-            }));
-        }
+        let found = RULES.iter().flat_map(|find| find(text));
+        let own = own_words.find(text);
+        hits.extend(found.chain(own).map(|found| Hit {
+            rule: found.rule,
+            parts: vec![(run, found.chars)],
+            boxes: None,
+        }));
     }
+    hits.extend(named::find_apart(&texts));
     hits.extend(private_key::find(&texts));
     drop_contained(hits)
         .iter()
@@ -577,15 +592,20 @@ mod tests {
             lines: vec![spaced(&["Mail", "lena@example.com", "today"])],
             ..Reading::default()
         };
-        let found = detect(&reading);
-        assert_eq!(
-            found,
-            vec![Finding {
-                rule: "email",
-                text: "lena@example.com".into(),
-                rects: vec![reading.lines[0].words[1].rect],
-            }]
-        );
+        let found = |words: &[&str]| detect(&reading, &WordList::new(words));
+        let email = Finding {
+            rule: "email",
+            text: "lena@example.com".into(),
+            rects: vec![reading.lines[0].words[1].rect],
+        };
+        assert_eq!(found(&[]), vec![email.clone()]);
+        // The user's own words come on top.
+        let own = Finding {
+            rule: "own-word",
+            text: "today".into(),
+            rects: vec![reading.lines[0].words[2].rect],
+        };
+        assert_eq!(found(&["Today", "lena"]), vec![email, own]);
     }
 
     #[test]

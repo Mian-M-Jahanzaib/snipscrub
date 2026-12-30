@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
-use snipscrub_core::detect::{Finding, detect, run_texts};
+use snipscrub_core::detect::{Finding, WordList, detect, run_texts};
 use snipscrub_core::{Reading, Rect};
 
 use crate::{FLAGGED, Record, Span, covered_share, in_v01, load_records, pages, saved};
@@ -27,6 +27,9 @@ const RULED: &[&str] = &[
     "ip_address",
     "card_number",
     "private_phone",
+    "password",
+    "env_secret",
+    "db_url",
 ];
 /// A labeled value counts as found when the rules' boxes cover at least this
 /// share of its width...
@@ -81,6 +84,10 @@ struct Mark {
 struct Score {
     images: usize,
     labels: BTreeMap<String, LabelScore>,
+    /// Values given to the user's word list, and those it found.
+    own_words: usize,
+    own_found: usize,
+    own_misses: Vec<Miss>,
     rules: BTreeMap<&'static str, RuleScore>,
     misses: Vec<Miss>,
     on_look_alikes: Vec<Mark>,
@@ -106,9 +113,10 @@ pub fn run(data: &Path, out: &Path, scale: f32, model: bool, show: Option<&str>)
             );
         };
         let started = Instant::now();
-        let findings = detect(reading);
+        let findings = detect(reading, &WordList::default());
         score.ms.push(started.elapsed().as_secs_f64() * 1000.0);
         score.add(record, reading, &findings);
+        score.add_own_words(record, reading);
     }
 
     let name = saved::run_name(data, scale, model);
@@ -130,7 +138,7 @@ fn print_image(records: &[Record], readings: &BTreeMap<String, Reading>, id: &st
         println!("  {text}");
     }
     println!("\nMarked:");
-    for finding in detect(reading) {
+    for finding in detect(reading, &WordList::default()) {
         let boxes: Vec<String> = finding.rects.iter().map(format_rect).collect();
         println!(
             "  {} `{}` at {}",
@@ -174,14 +182,8 @@ impl Score {
             score.found += usize::from(coverage >= FOUND);
             score.covered += usize::from(coverage >= COVERED);
             if RULED.contains(&span.label.as_str()) && coverage < COVERED {
-                self.misses.push(Miss {
-                    image: record.id.clone(),
-                    label: span.label.clone(),
-                    text: span.text.clone(),
-                    coverage,
-                    flagged: covered_share(area, &reading.unreadable) >= FLAGGED,
-                    read: read_at(reading, area),
-                });
+                self.misses
+                    .push(miss(record, span, area, coverage, reading));
             }
         }
 
@@ -218,6 +220,30 @@ impl Score {
         }
     }
 
+    /// Scores the user's word list, with the values no rule is meant to find
+    /// (names, companies, projects) as the words on it. One counts as found
+    /// when a mark lies on it: ScreenLeak's boxes for these are often as wide
+    /// as the list they're in.
+    fn add_own_words(&mut self, record: &Record, reading: &Reading) {
+        let own: Vec<(&Span, Rect)> = record
+            .spans
+            .iter()
+            .filter(|s| !in_v01(&s.label) && !s.label.starts_with(pages::DECOY) && !s.cut)
+            .filter_map(|s| Some((s, saved::from_array(s.bbox?))))
+            .collect();
+        let words = WordList::new(own.iter().map(|(span, _)| &span.text));
+        let findings = detect(reading, &words);
+        for value in own {
+            self.own_words += 1;
+            if findings.iter().any(|f| lies_on(f, &[value]).is_some()) {
+                self.own_found += 1;
+            } else {
+                self.own_misses
+                    .push(miss(record, value.0, &value.1, 0.0, reading));
+            }
+        }
+    }
+
     fn summary(&self, name: &str) -> String {
         let mut s = String::new();
         let _ = writeln!(
@@ -249,6 +275,13 @@ impl Score {
             FOUND * 100.0,
             COVERED * 100.0
         );
+        if self.own_words > 0 {
+            let _ = writeln!(
+                s,
+                "\nThe `later` values as words on the user's own list: {} of {} found.",
+                self.own_found, self.own_words
+            );
+        }
 
         let total = |f: fn(&RuleScore) -> usize| self.rules.values().map(f).sum::<usize>();
         let _ = writeln!(
@@ -310,11 +343,11 @@ impl Score {
         let mut s = format!("# Detection: {name}\n\n{}", self.summary(name));
         let _ = writeln!(
             s,
-            "\n## Labels with a rule, not covered\n\n\
+            "\n## Labels with a rule, and own words, not covered\n\n\
              | image | label | value | covered | flagged | what was read there |\n\
              |---|---|---|---|---|---|"
         );
-        for m in self.misses.iter().take(LIST) {
+        for m in self.misses.iter().chain(&self.own_misses).take(LIST) {
             let _ = writeln!(
                 s,
                 "| {} | {} | {} | {:.0}% | {} | {} |",
@@ -356,6 +389,17 @@ impl Score {
             }
         }
         s
+    }
+}
+
+fn miss(record: &Record, span: &Span, area: &Rect, coverage: f32, reading: &Reading) -> Miss {
+    Miss {
+        image: record.id.clone(),
+        label: span.label.clone(),
+        text: span.text.clone(),
+        coverage,
+        flagged: covered_share(area, &reading.unreadable) >= FLAGGED,
+        read: read_at(reading, area),
     }
 }
 

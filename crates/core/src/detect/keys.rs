@@ -197,7 +197,7 @@ fn prefix_end(text: &Text, at: usize, prefix: &str) -> Option<usize> {
 }
 
 /// What a character may be mistaken for, lower-cased.
-fn look_alike(c: char) -> char {
+pub(super) fn look_alike(c: char) -> char {
     match c.to_ascii_lowercase() {
         '1' | 'l' | '|' => 'i',
         '0' => 'o',
@@ -250,7 +250,7 @@ fn piece(chars: &[char], k: usize) -> Vec<char> {
 
 /// Whether the text from `k` to the next space is an ordinary word, not
 /// more of a key: four letters or more, lower case after the first.
-fn word_at(chars: &[char], k: usize) -> bool {
+pub(super) fn word_at(chars: &[char], k: usize) -> bool {
     let piece = piece(chars, k);
     piece.len() >= 4
         && piece[0].is_ascii_alphabetic()

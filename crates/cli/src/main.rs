@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use snipscrub_core::detect::WordList;
 
 #[derive(Parser)]
 #[command(
@@ -49,6 +50,9 @@ enum Command {
         /// Read with Windows OCR alone, without the line model
         #[arg(long)]
         no_model: bool,
+        /// A text file with your own words to look for (names, clients, projects), one per line
+        #[arg(long)]
+        words: Option<PathBuf>,
         /// Print what was found in full; by default only its first characters show
         #[arg(long)]
         reveal: bool,
@@ -93,9 +97,21 @@ fn main() -> Result<()> {
             image,
             scale,
             no_model,
+            words,
             reveal,
-        } => scan(&image, scale, !no_model, reveal),
+        } => scan(&image, scale, !no_model, &word_list(words)?, reveal),
     }
+}
+
+/// The words in the file at `path`, one per line.
+fn word_list(path: Option<PathBuf>) -> Result<WordList> {
+    let Some(path) = path else {
+        return Ok(WordList::default());
+    };
+    let words = std::fs::read_to_string(&path)
+        .with_context(|| format!("couldn't read {}", path.display()))?;
+    let words = words.strip_prefix('\u{FEFF}').unwrap_or(&words);
+    Ok(WordList::new(words.lines()))
 }
 
 /// `text` with all but its first characters left out, so a found secret
@@ -195,7 +211,13 @@ fn ocr(
 }
 
 #[cfg(windows)]
-fn scan(path: &std::path::Path, scale: f32, model: bool, reveal: bool) -> Result<()> {
+fn scan(
+    path: &std::path::Path,
+    scale: f32,
+    model: bool,
+    words: &WordList,
+    reveal: bool,
+) -> Result<()> {
     use snipscrub_core::detect::detect;
     use snipscrub_core::read::Reader;
     use std::time::Instant;
@@ -213,7 +235,7 @@ fn scan(path: &std::path::Path, scale: f32, model: bool, reveal: bool) -> Result
     let reading = reader.second_pass(&image, first)?;
     let read_ms = started.elapsed().as_millis();
     let started = Instant::now();
-    let findings = detect(&reading);
+    let findings = detect(&reading, words);
     let detect_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     let format_rect =
@@ -237,7 +259,13 @@ fn scan(path: &std::path::Path, scale: f32, model: bool, reveal: bool) -> Result
 }
 
 #[cfg(not(windows))]
-fn scan(_path: &std::path::Path, _scale: f32, _model: bool, _reveal: bool) -> Result<()> {
+fn scan(
+    _path: &std::path::Path,
+    _scale: f32,
+    _model: bool,
+    _words: &WordList,
+    _reveal: bool,
+) -> Result<()> {
     anyhow::bail!("reading text needs Windows for now")
 }
 
