@@ -13,7 +13,7 @@ status: in progress
 - [x] Second read pass: find text areas the first pass skipped, re-read them cropped at 2x ([0008](decisions/0008-windows-ocr-with-second-pass.md))
 - [x] Generated test set: 200 Windows-style screenshots (editors, terminals, mail, chat, browser pages, spreadsheets, Notepad) with fake data, light and dark themes, 1x to 2x scaling (`eval`, `generate`)
 - [x] Code fonts: Windows OCR skips or garbles glued `KEY=value` text in Cascadia Mono and Lucida Console, so PaddleOCR's line model reads what it skipped and the parts of lines that may hold secrets ([0009](decisions/0009-line-model-for-code-text.md))
-- [ ] First rules: emails and a handful of known key formats, after look-alike cleanup (`—` to `-`, `Ø` to `0`)
+- [x] First rules: emails, keys of known formats and private keys, matched by shape after look-alike cleanup (`—` to `-`, `Ø` to `0`) ([0010](decisions/0010-rules-match-shapes-in-joined-text.md)); `snipscrub scan` lists what they find
 - [ ] A minimal Tauri tray app builds and runs
 - [ ] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
 
@@ -23,6 +23,8 @@ Last measured (2026-12-31, ScreenLeak sample, 1x, both passes with the line mode
 
 Last measured (2026-12-31, generated set, seed 1, 1x, both passes with the line model): 95% of 1,760 v0.1 labeled spans read exactly or with a few wrong characters (84% exactly), average similarity 0.978, 20 skipped (112 without the line model). Mail 99%, spreadsheets 98%, terminals 93%, browser pages, chat, editors and Notepad 92%; UI fonts (Segoe UI, Calibri, Arial) 96-98%, code fonts 90-97%. Median about 300 ms per image, slowest 2.5 s (a screen of terminal logs).
 
+Detection last measured (2026-12-31, same readings): the first rules cover 98% of the 719 emails, keys, JSON web tokens and private key lines in the generated set (10 of the 15 missed lie in areas flagged for review) and 97% of the 33 emails and secrets in the ScreenLeak sample (the one missed has no known format); no marks on look-alikes or where nothing is labeled; under 3 ms per image.
+
 ## M2 - Core library and command-line tool (weeks 3-6)
 
 status: not started
@@ -30,8 +32,8 @@ status: not started
 - [ ] All v0.1 detectors ([0004](decisions/0004-v0-1-detects-a-short-list.md)), one file each, copied from a template
 - [ ] Burn: solid fill plus fresh PNG ([0005](decisions/0005-solid-fill-redaction.md))
 - [ ] Verify: read the output again and confirm nothing covered is readable
-- [ ] `snipscrub scan` and `snipscrub clean`
-- [ ] Eval reports detection accuracy and false alarms
+- [ ] `snipscrub clean` (`scan` came with the first rules)
+- [x] Eval reports detection accuracy and false alarms (`snipscrub-eval detect`)
 - [ ] CI on GitHub Actions: tests, clippy, and a check that no networking library is in the build ([0007](decisions/0007-no-network-access.md))
 
 Check: eval numbers meet the bar set in M1, and CI is green.

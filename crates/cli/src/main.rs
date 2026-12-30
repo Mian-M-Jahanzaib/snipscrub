@@ -37,6 +37,22 @@ enum Command {
         #[arg(long)]
         no_model: bool,
     },
+    /// Find secrets and personal info in an image: what each rule found, and
+    /// the boxes SnipScrub would cover. Areas it couldn't read are listed at
+    /// the end, starting with "?": they would go to you for review
+    Scan {
+        /// PNG or JPEG file to check
+        image: PathBuf,
+        /// Enlarge the image this many times before the first pass
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        /// Read with Windows OCR alone, without the line model
+        #[arg(long)]
+        no_model: bool,
+        /// Print what was found in full; by default only its first characters show
+        #[arg(long)]
+        reveal: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +89,25 @@ fn main() -> Result<()> {
             crop,
             no_model,
         } => ocr(&image, scale, boxes, crop, !no_model),
+        Command::Scan {
+            image,
+            scale,
+            no_model,
+            reveal,
+        } => scan(&image, scale, !no_model, reveal),
     }
+}
+
+/// `text` with all but its first characters left out, so a found secret
+/// doesn't end up in a terminal's scrollback.
+fn masked(text: &str) -> String {
+    const SHOWN: usize = 4;
+    let count = text.chars().count();
+    if count <= SHOWN {
+        return "…".to_string();
+    }
+    let start: String = text.chars().take(SHOWN).collect();
+    format!("{start}… ({count} characters)")
 }
 
 #[cfg(windows)]
@@ -160,6 +194,53 @@ fn ocr(
     Ok(())
 }
 
+#[cfg(windows)]
+fn scan(path: &std::path::Path, scale: f32, model: bool, reveal: bool) -> Result<()> {
+    use snipscrub_core::detect::detect;
+    use snipscrub_core::read::Reader;
+    use std::time::Instant;
+
+    let image = image::open(path)
+        .with_context(|| format!("couldn't open {}", path.display()))?
+        .to_rgba8();
+    let reader = if model {
+        Reader::new()?
+    } else {
+        Reader::windows_only()?
+    };
+    let started = Instant::now();
+    let first = reader.first_pass(&image, scale)?;
+    let reading = reader.second_pass(&image, first)?;
+    let read_ms = started.elapsed().as_millis();
+    let started = Instant::now();
+    let findings = detect(&reading);
+    let detect_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let format_rect =
+        |r: &snipscrub_core::Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.width, r.height);
+    for finding in &findings {
+        let text = finding.text.replace('\n', " ");
+        let text = if reveal { text } else { masked(&text) };
+        let boxes: Vec<String> = finding.rects.iter().map(format_rect).collect();
+        println!("{:<16} {text}", finding.rule);
+        println!("{:<16} at {}", "", boxes.join(" "));
+    }
+    for area in &reading.unreadable {
+        println!("? unreadable text at {}", format_rect(area));
+    }
+    eprintln!(
+        "{} found, {} unreadable areas; read in {read_ms} ms, checked in {detect_ms:.1} ms",
+        findings.len(),
+        reading.unreadable.len(),
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn scan(_path: &std::path::Path, _scale: f32, _model: bool, _reveal: bool) -> Result<()> {
+    anyhow::bail!("reading text needs Windows for now")
+}
+
 #[cfg(not(windows))]
 fn ocr(
     _path: &std::path::Path,
@@ -169,4 +250,15 @@ fn ocr(
     _model: bool,
 ) -> Result<()> {
     anyhow::bail!("reading text needs Windows for now")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::masked;
+
+    #[test]
+    fn found_text_shows_only_its_start() {
+        assert_eq!(masked("lena@example.com"), "lena… (16 characters)");
+        assert_eq!(masked("abc"), "…");
+    }
 }
