@@ -11,20 +11,16 @@ use anyhow::{Context, Result};
 use snipscrub_core::read::Reader;
 use snipscrub_core::{Line, Pass, Rect};
 
-use crate::{Record, draw, fuzzy, image_path, load_records, pages};
+use crate::{
+    FLAGGED, Record, covered_share, draw, fuzzy, image_path, in_v01, load_records, pages, saved,
+};
 
-/// ScreenLeak labels that v0.1 has to catch (see docs/decisions/0004). The
-/// generated screenshots use `pages::LABELS`.
-const SCREENLEAK_V0_1: &[&str] = &["private_email", "private_phone", "private_url", "secret"];
 /// Record fields that v0.1 results are also split by.
 const SPLITS: &[&str] = &["app", "theme", "scale", "font"];
 /// Similarity at or above this counts as "nearly read": a few wrong characters.
 const NEAR: f64 = 0.9;
 /// Similarity below this counts as "skipped": the text is mostly missing.
 const SKIPPED: f64 = 0.5;
-/// A span counts as flagged for review when unreadable areas cover at least
-/// this share of its box.
-const FLAGGED: f32 = 0.3;
 
 /// Scores for one label, after one set of passes.
 #[derive(Default, Clone, Copy)]
@@ -130,10 +126,6 @@ struct Run {
     splits: BTreeMap<(usize, String), Tally>,
 }
 
-fn in_v01(label: &str) -> bool {
-    SCREENLEAK_V0_1.contains(&label) || pages::LABELS.contains(&label)
-}
-
 /// The record's value for each of `SPLITS`.
 fn split_values(record: &Record) -> [String; 4] {
     let known = |value: &Option<String>| value.clone().unwrap_or_else(|| "unknown".to_string());
@@ -173,6 +165,8 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool, model: bool
         model,
         ..Run::default()
     };
+    // Every reading, for `detect` to score the rules on.
+    let mut readings = String::new();
     for record in &records {
         let path = image_path(data, record)?;
         let image = image::open(&path)
@@ -187,6 +181,8 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool, model: bool
         let started = Instant::now();
         let reading = reader.second_pass(&image, first)?;
         let second_ms = elapsed_ms(started);
+        readings.push_str(&saved::line(&record.id, &reading)?);
+        readings.push('\n');
 
         run.images += 1;
         run.first_ms.push(first_ms);
@@ -222,11 +218,12 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool, model: bool
 
         let both_page = page_text(reading.lines.iter());
         let splits = split_values(record);
-        // Look-alikes matter to the detect step, not to reading.
+        // Look-alikes matter to the detect step, not to reading, and text
+        // cut off can't be read whole.
         for span in record
             .spans
             .iter()
-            .filter(|s| !s.label.starts_with(pages::DECOY))
+            .filter(|s| !s.label.starts_with(pages::DECOY) && !s.cut)
         {
             let expected = fuzzy::normalize(&span.text);
             let first = fuzzy::best_match(&expected, &first_page);
@@ -273,11 +270,8 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool, model: bool
     }
 
     fs::create_dir_all(out)?;
-    let dataset = data
-        .file_name()
-        .map_or_else(|| "data".into(), |name| name.to_string_lossy());
-    let reader_name = if model { "" } else { "-no-model" };
-    let report_path = out.join(format!("ocr-{dataset}-scale-{scale}{reader_name}.md"));
+    fs::write(saved::path(out, data, scale, model), readings)?;
+    let report_path = out.join(format!("ocr-{}.md", saved::run_name(data, scale, model)));
     fs::write(&report_path, run.report(scale, save_drawings))?;
     print!("{}", run.summary(scale));
     println!("\nFull report: {}", report_path.display());
@@ -292,16 +286,6 @@ fn elapsed_ms(started: Instant) -> f64 {
 fn page_text<'a>(lines: impl Iterator<Item = &'a Line>) -> Vec<char> {
     let text: Vec<String> = lines.map(|l| l.text()).collect();
     fuzzy::normalize(&text.join(" "))
-}
-
-/// Share of `rect` that the `areas` cover (overlaps between areas counted once
-/// per area, which is close enough for small, separate areas).
-fn covered_share(rect: &Rect, areas: &[Rect]) -> f32 {
-    if rect.area() <= 0.0 {
-        return 0.0;
-    }
-    let covered: f32 = areas.iter().map(|a| rect.overlap_area(a)).sum();
-    (covered / rect.area()).min(1.0)
 }
 
 fn percent(part: usize, whole: usize) -> String {

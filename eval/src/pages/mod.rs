@@ -243,20 +243,23 @@ html, body { margin: 0; padding: 0; overflow: hidden; }
 
 /// Finds every marked span after layout and writes its box, in image pixels,
 /// into the page, where `--dump-dom` picks it up. A span cut off by the page
-/// edge or by a scrolled container counts as not shown.
+/// edge or by a container that clips it, such as a scrolled pane or a cell
+/// ending in `...`, counts as not shown whole, and its box is the part shown.
 const MEASURE: &str = r#"
 (() => {
   const W = +document.body.dataset.w, H = +document.body.dataset.h, dpr = devicePixelRatio;
-  const inside = (r, q) => r.left >= q.left - 1 && r.top >= q.top - 1 && r.right <= q.right + 1 && r.bottom <= q.bottom + 1;
+  const clip = (r, q) => ({ left: Math.max(r.left, q.left), top: Math.max(r.top, q.top), right: Math.min(r.right, q.right), bottom: Math.min(r.bottom, q.bottom) });
   const px = v => Math.round(v * dpr * 10) / 10;
   const spans = [...document.querySelectorAll('[data-i]')].map(el => {
     const r = el.getBoundingClientRect();
-    let shown = r.width > 0 && r.height > 0 && inside(r, { left: 0, top: 0, right: W, bottom: H });
-    for (let p = el.parentElement; shown && p && p !== document.body; p = p.parentElement) {
+    let v = clip(r, { left: 0, top: 0, right: W, bottom: H });
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
       const s = getComputedStyle(p);
-      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') shown = inside(r, p.getBoundingClientRect());
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') v = clip(v, p.getBoundingClientRect());
     }
-    return [+el.dataset.i, shown ? 1 : 0, px(r.left), px(r.top), px(r.width), px(r.height)];
+    const whole = r.width > 0 && r.height > 0 && v.left <= r.left + 1 && v.top <= r.top + 1 && v.right >= r.right - 1 && v.bottom >= r.bottom - 1;
+    const [x, y, w, h] = whole ? [r.left, r.top, r.width, r.height] : [v.left, v.top, Math.max(0, v.right - v.left), Math.max(0, v.bottom - v.top)];
+    return [+el.dataset.i, whole ? 1 : 0, px(x), px(y), px(w), px(h)];
   });
   document.getElementById('boxes').textContent = JSON.stringify({ dpr, spans });
 })();

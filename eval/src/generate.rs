@@ -33,7 +33,8 @@ struct Job {
 struct Rendered {
     width_px: u32,
     height_px: u32,
-    /// `[index, shown, x, y, width, height]` for each marked span.
+    /// `[index, shown whole, x, y, width, height]` for each marked span: for
+    /// one not shown whole, the box of the part shown.
     boxes: Vec<[f32; 6]>,
 }
 
@@ -61,7 +62,14 @@ struct LabelSpan<'a> {
     text: &'a str,
     /// x, y, width, height in image pixels.
     bbox: [f32; 4],
+    /// Cut off by the page edge or a container: `bbox` is the part shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
+
+/// A cut-off span is labeled if at least this much of it shows, in pixels
+/// each way.
+const SHOWN_PX: f32 = 2.0;
 
 pub fn run(out: &Path, count: usize, seed: u64, browser: Option<PathBuf>) -> Result<()> {
     let browser = match browser {
@@ -95,6 +103,7 @@ pub fn run(out: &Path, count: usize, seed: u64, browser: Option<PathBuf>) -> Res
     let mut labels = String::new();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut hidden = 0;
+    let mut cut = 0;
     for (job, rendered) in jobs.iter().zip(&rendered) {
         if rendered.boxes.len() != job.page.marked.len() {
             bail!(
@@ -111,15 +120,21 @@ pub fn run(out: &Path, count: usize, seed: u64, browser: Option<PathBuf>) -> Res
                 .marked
                 .get(i as usize)
                 .with_context(|| format!("{}: unknown span {i}", job.id))?;
-            if shown == 0.0 {
+            let whole = shown != 0.0;
+            if !whole && (width < SHOWN_PX || height < SHOWN_PX) {
                 hidden += 1;
                 continue;
             }
-            *counts.entry(marked.label).or_default() += 1;
+            if whole {
+                *counts.entry(marked.label).or_default() += 1;
+            } else {
+                cut += 1;
+            }
             spans.push(LabelSpan {
                 label: marked.label,
                 text: &marked.text,
                 bbox: [x, y, width, height],
+                cut: !whole,
             });
         }
         let look = &job.page.look;
@@ -160,6 +175,9 @@ pub fn run(out: &Path, count: usize, seed: u64, browser: Option<PathBuf>) -> Res
     );
     println!("To find: {}", list(sensitive));
     println!("Look-alikes to leave alone: {}", list(decoys));
+    if cut > 0 {
+        println!("{cut} marked spans are cut off by an edge: labeled `cut`, with the part shown.");
+    }
     if hidden > 0 {
         println!("{hidden} marked spans fell outside what the screenshot shows and were left out.");
     }
@@ -182,7 +200,8 @@ fn readme(count: usize, seed: u64) -> String {
          format. Keep this folder out of Git all the same: secret scanners can't tell\n\
          these keys from real ones.\n\n\
          labels.jsonl  one line per screenshot: which text is where (bbox is x, y,\n\
-         \x20             width, height in image pixels)\n\
+         \x20             width, height in image pixels; `cut` marks text cut off by\n\
+         \x20             an edge, and its bbox is the part shown)\n\
          images/       the screenshots\n\
          pages/        the HTML each screenshot was rendered from\n"
     )

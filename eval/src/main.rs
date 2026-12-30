@@ -8,6 +8,7 @@
 // The checks run the Windows OCR engine; elsewhere only the stubs build.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod detect;
 mod draw;
 mod fake;
 mod fuzzy;
@@ -15,6 +16,7 @@ mod generate;
 #[cfg(windows)]
 mod ocr;
 mod pages;
+mod saved;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,25 @@ enum Command {
         #[arg(long)]
         no_model: bool,
     },
+    /// Score the rules on the readings an `ocr` run saved: which labeled values they cover,
+    /// and what else they mark
+    Detect {
+        /// Folder with a *.jsonl label file and an images/ folder, as given to `ocr`
+        #[arg(long)]
+        data: PathBuf,
+        /// Where the `ocr` run wrote its report and readings; this report goes there too
+        #[arg(long, default_value = "eval/output")]
+        out: PathBuf,
+        /// The first-pass scale the `ocr` run used
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        /// Use the readings of an `ocr --no-model` run
+        #[arg(long)]
+        no_model: bool,
+        /// Instead of scoring, print what the rules read and marked in this image, by id
+        #[arg(long)]
+        show: Option<String>,
+    },
     /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
     Generate {
         /// Folder to write labels.jsonl, images/ and pages/ into. Keep it out of Git.
@@ -66,6 +87,29 @@ enum Command {
         #[arg(long)]
         browser: Option<PathBuf>,
     },
+}
+
+/// ScreenLeak labels that v0.1 has to catch (see docs/decisions/0004). The
+/// generated screenshots use `pages::LABELS`.
+const SCREENLEAK_V0_1: &[&str] = &["private_email", "private_phone", "private_url", "secret"];
+
+/// A span counts as flagged for review when unreadable areas cover at least
+/// this share of its box.
+const FLAGGED: f32 = 0.3;
+
+/// Share of `rect` that the `areas` cover (overlaps between areas counted once
+/// per area, which is close enough for small, separate areas).
+fn covered_share(rect: &Rect, areas: &[Rect]) -> f32 {
+    if rect.area() <= 0.0 {
+        return 0.0;
+    }
+    let covered: f32 = areas.iter().map(|a| rect.overlap_area(a)).sum();
+    (covered / rect.area()).min(1.0)
+}
+
+/// Whether v0.1 has to catch text with this label.
+fn in_v01(label: &str) -> bool {
+    SCREENLEAK_V0_1.contains(&label) || pages::LABELS.contains(&label)
 }
 
 #[derive(Deserialize)]
@@ -88,6 +132,10 @@ struct Span {
     text: String,
     /// x, y, width, height in image pixels.
     bbox: Option<[f32; 4]>,
+    /// Cut off by an edge of the screenshot or of a pane: `bbox` is the part
+    /// shown. Reading can't be scored on it; marking it is still right.
+    #[serde(default)]
+    cut: bool,
 }
 
 impl Span {
@@ -110,6 +158,13 @@ fn main() -> Result<()> {
             draw,
             no_model,
         } => run_ocr(&data, scale, &out, draw, !no_model),
+        Command::Detect {
+            data,
+            out,
+            scale,
+            no_model,
+            show,
+        } => detect::run(&data, &out, scale, !no_model, show.as_deref()),
         Command::Generate {
             out,
             count,
