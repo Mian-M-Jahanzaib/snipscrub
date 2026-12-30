@@ -1,0 +1,18 @@
+[package]
+name = "snipscrub-eval"
+description = "Accuracy checks for SnipScrub against labeled screenshots."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+snipscrub-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true

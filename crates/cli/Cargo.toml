@@ -1,0 +1,15 @@
+[package]
+name = "snipscrub"
+description = "Hide secrets and personal info in screenshots, from the command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+snipscrub-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true

@@ -1,0 +1,47 @@
+# SnipScrub
+
+Hides API keys, passwords, emails and other secrets in your screenshots, automatically, before you paste them anywhere. Runs entirely on your PC.
+
+> **Status: early development.** There's nothing to install yet. Progress lives in [docs/plan.md](docs/plan.md).
+
+## The problem
+
+You screenshot your terminal for a bug report and forget the `.env` file is in view. You paste a dashboard into a team chat and a customer's email is in the corner. Screenshot tools can blur things, but only if you notice them first, and only inside their own editor.
+
+## How it will work
+
+1. Take a screenshot the way you already do: Win+Shift+S, PrtScn, or any other tool.
+2. SnipScrub reads it on your PC, finds secrets and personal info, and swaps your clipboard to a copy with those parts covered.
+3. A small notification lets you review each covered item or undo.
+
+If you paste without looking, what you paste is already covered.
+
+## What v0.1 will catch
+
+- API keys and tokens, private keys, JWTs
+- Passwords in `.env` lines, database URLs with passwords in them
+- Emails, phone numbers, card numbers, IP addresses
+- Any words you add to your own list (your name, your company, client names)
+
+Names, addresses and faces come after v0.1.
+
+## Design rules
+
+- **Nothing leaves your PC.** SnipScrub makes no network requests at all.
+- **Covered means gone.** Pixels are replaced with a solid color and the image is re-encoded from scratch. No blur (blurred and pixelated text can sometimes be recovered) and no hidden layers.
+- **Checked before you get it.** Every redacted image is scanned again to confirm the covered text can't be read.
+
+## Build from source
+
+You need Windows 10 or 11, [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools.
+
+```
+cargo build --release
+cargo run --release -p snipscrub -- ocr path\to\screenshot.png
+```
+
+## License
+
+Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Made by [Mian M. Jahanzaib](https://mian-m-jahanzaib.github.io).
