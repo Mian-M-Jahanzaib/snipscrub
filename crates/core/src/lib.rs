@@ -1,8 +1,9 @@
 //! Find and permanently hide secrets and personal info in screenshots.
 //!
 //! The pipeline runs in this order: read, detect, burn, verify.
-//! Only the read step exists so far; see `CONTEXT.md` for the plan.
+//! The read and detect steps exist so far; see `CONTEXT.md` for the plan.
 
+pub mod detect;
 pub mod ink;
 #[cfg(windows)]
 pub mod model;
@@ -58,6 +59,17 @@ impl Rect {
         let (x0, x1) = (clamp_x(self.x.floor()), clamp_x(self.right().ceil()));
         let (y0, y1) = (clamp_y(self.y.floor()), clamp_y(self.bottom().ceil()));
         (x0, y0, x1.max(x0), y1.max(y0))
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(&self, other: &Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect {
+            x,
+            y,
+            width: self.right().max(other.right()) - x,
+            height: self.bottom().max(other.bottom()) - y,
+        }
     }
 
     /// Area shared by the two rectangles (0 if they don't touch).
@@ -178,6 +190,14 @@ mod tests {
         assert_eq!(
             rect(50.0, 50.0, 5.0, 5.0).pixel_bounds(10, 10),
             (10, 10, 10, 10)
+        );
+    }
+
+    #[test]
+    fn union_holds_both() {
+        assert_eq!(
+            rect(0.0, 5.0, 10.0, 10.0).union(&rect(20.0, 0.0, 5.0, 5.0)),
+            rect(0.0, 0.0, 25.0, 15.0)
         );
     }
 

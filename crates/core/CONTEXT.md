@@ -7,7 +7,7 @@ One job: turn a screenshot into a safe one. The app and the command-line tool bo
 | Order | Step | Module | Status |
 |---|---|---|---|
 | 1 | read: OCR every word, with its box, in two passes. Windows OCR reads the whole image; then the line model reads again the parts of lines that may hold secrets, and the areas no word covers (`src/ink.rs` finds them), with Windows OCR enlarged as a fallback | `src/read.rs`, `src/ink.rs`, `src/model.rs` | done ([0008](../../docs/decisions/0008-windows-ocr-with-second-pass.md), [0009](../../docs/decisions/0009-line-model-for-code-text.md)) |
-| 2 | detect: rules mark words that are sensitive | `src/detect/` | not started |
+| 2 | detect: rules mark sensitive text in the words read, and the boxes to cover. Words are joined into runs of text, look-alikes cleaned, and each rule matches a value's shape | `src/detect/` | first rules: emails, keys of known formats, private keys ([0010](../../docs/decisions/0010-rules-match-shapes-in-joined-text.md)) |
 | 3 | burn: solid-fill the boxes, encode a fresh PNG | `src/burn.rs` | not started |
 | 4 | verify: read the output again, confirm nothing covered is readable | `src/verify.rs` | not started |
 
@@ -24,8 +24,17 @@ Do NOT load: `crates/cli/`, `eval/`.
 
 ## Outputs
 
-- From the read step, a `Reading`: lines of `Word { text, rect }`, each marked with what found it (`Pass::First`, `Second`, `Model` or `CodeLine`), plus the areas the second pass re-read and those still unreadable (for the user to review). Later, a redacted image plus the list of what was covered.
+- From the read step, a `Reading`: lines of `Word { text, rect }`, each marked with what found it (`Pass::First`, `Second`, `Model` or `CodeLine`), plus the areas the second pass re-read and those still unreadable (for the user to review).
+- From the detect step, a `Finding { rule, text, rects }` for each value found: the rule's name, the text it matched, and the boxes to cover.
+- Later, a redacted image plus the list of what was covered.
+
+## Adding a rule
+
+1. Add a file to `src/detect/` with `pub(super) fn find(text: &Text) -> Vec<Match>`, which sees one run of text, as `email.rs` and `keys.rs` do. A rule for values that span lines takes every run and returns `Hit`s, as `private_key.rs` does. A new key format is one more entry in `FORMATS` in `keys.rs`.
+2. Call it from `detect` in `src/detect/mod.rs`, and list it in the module's doc comment.
+3. Test it with lines built by the `testing` helpers in `mod.rs`. Build anything shaped like a secret at run time (`testing::key`), so no secret scanner flags the source.
+4. Run `snipscrub-eval detect` on both test sets and record the numbers in `docs/plan.md`.
 
 ## Check
 
-`cargo test -p snipscrub-core` passes; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-core -- --include-ignored` passes too, which loads the line model. `cargo run --release -p snipscrub-eval -- ocr --data <sample>` shows no drop in the numbers last recorded in `docs/plan.md`.
+`cargo test -p snipscrub-core` passes; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-core -- --include-ignored` passes too, which loads the line model. `cargo run --release -p snipscrub-eval -- ocr --data <sample>` and then `-- detect --data <sample>` show no drop in the numbers last recorded in `docs/plan.md`.

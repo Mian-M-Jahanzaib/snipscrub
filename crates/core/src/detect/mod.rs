@@ -1,0 +1,594 @@
+//! The detect step: rules that mark sensitive text in what the read step
+//! found, and the boxes to cover.
+//!
+//! Rules see one run of text at a time: a line's words, joined with what
+//! other passes read right beside them on the same row, after look-alike
+//! cleanup (`clean`). `private_key` sees every run, as a key spans many
+//! lines. A rule matches a value's shape (a known prefix, a length, the
+//! characters it's made of) rather than exact text, so a misread character
+//! inside a key doesn't stop it being found (docs/decisions/0008, 0010).
+//!
+//! One rule per file: `email`, `keys` (keys and tokens with a known format)
+//! and `private_key`.
+
+mod clean;
+mod email;
+mod keys;
+mod private_key;
+
+use std::ops::Range;
+
+use crate::{Line, Pass, Reading, Rect, Word};
+
+pub use clean::clean;
+
+/// Gaps between two words, in line heights, under which Windows OCR split
+/// one piece of text in two: under `TIGHT` always, and under `GLUED` when a
+/// symbol sits at the split, as Windows OCR splits glued code (`KEY=value`)
+/// at its symbols. A real space in a code font leaves `GLUED` or more.
+const TIGHT: f32 = 0.15;
+const GLUED: f32 = 0.5;
+/// The symbols Windows OCR splits glued text at.
+const JOINERS: &[char] = &[
+    '@', '.', '=', ':', '/', '_', '-', '+', '%', '&', '?', '#', '~',
+];
+/// Words of a code line closer than this, in line heights, with no symbol
+/// between them were placed by the line model, which saw a space there:
+/// Windows OCR's words keep apart.
+const TOUCHING: f32 = 0.05;
+/// Letters so thin that where two passes' pieces of a row meet, one may be
+/// the edge of the letter before, read again: `SG` `i.ZRr9`.
+const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
+/// Put between words closer than `GLUED` with no symbol between them.
+/// Windows OCR splits long codes like that, at narrow letters (`sk_l` `ive_`),
+/// but a narrow font's real spaces are as wide. The rules for keys read
+/// across it; the email rule takes it as a space.
+const SOFT: char = '\u{2009}';
+
+/// Sensitive text a rule found, and the boxes to cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finding {
+    /// The rule that found it, such as `email` or `github-token`.
+    pub rule: &'static str,
+    /// The text it matched after look-alike cleanup, `\n` between lines.
+    pub text: String,
+    /// The boxes to cover, in image pixels: one for each line the text is
+    /// on, or one around a block of lines, such as a private key's.
+    pub rects: Vec<Rect>,
+}
+
+/// Runs every rule over everything the read step found.
+pub fn detect(reading: &Reading) -> Vec<Finding> {
+    let texts = runs(reading);
+    let mut hits = Vec::new();
+    for (run, text) in texts.iter().enumerate() {
+        for found in email::find(text).into_iter().chain(keys::find(text)) {
+            hits.push(Hit {
+                rule: found.rule,
+                parts: vec![(run, found.chars)],
+                boxes: None,
+            });
+        }
+    }
+    hits.extend(private_key::find(&texts));
+    drop_contained(hits)
+        .iter()
+        .map(|hit| finding(&texts, hit))
+        .collect()
+}
+
+/// The runs of text the rules read, top to bottom, to check what they saw.
+/// A soft space (see `SOFT`) shows as `·`.
+pub fn run_texts(reading: &Reading) -> Vec<String> {
+    runs(reading)
+        .iter()
+        .map(|text| {
+            text.chars
+                .iter()
+                .map(|&c| if c == SOFT { '·' } else { c })
+                .collect()
+        })
+        .collect()
+}
+
+/// Characters a rule matched in one run of text.
+struct Match {
+    rule: &'static str,
+    chars: Range<usize>,
+}
+
+/// What a rule matched: characters in one run of text or more.
+struct Hit {
+    rule: &'static str,
+    /// (index of the run, its characters), in reading order.
+    parts: Vec<(usize, Range<usize>)>,
+    /// The boxes to cover, if not the parts' own boxes.
+    boxes: Option<Vec<Rect>>,
+}
+
+/// One run of text after look-alike cleanup, and where each character came
+/// from.
+struct Text<'a> {
+    words: Vec<&'a Word>,
+    /// The cleaned characters. Words are joined by a space, by `SOFT`, or by
+    /// nothing where the OCR split glued text (see `join`).
+    chars: Vec<char>,
+    /// For each character, its word and its place in the word; `None` for a
+    /// space put between words.
+    from: Vec<Option<(usize, usize)>>,
+    /// Thin letters starting a piece that touches the one before (see
+    /// `THIN`), which the rules for keys may skip.
+    stray: Vec<usize>,
+}
+
+impl<'a> Text<'a> {
+    /// The text of `pieces`: lines on one row, left to right, each starting
+    /// where the one before ends or a little after.
+    fn new(pieces: &[&'a Line]) -> Self {
+        let mut text = Text {
+            words: Vec::new(),
+            chars: Vec::new(),
+            from: Vec::new(),
+            stray: Vec::new(),
+        };
+        // The last word, and which piece it's in.
+        let mut before: Option<(&Word, usize)> = None;
+        for (p, line) in pieces.iter().enumerate() {
+            for word in &line.words {
+                let mut skip = 0;
+                if let Some((last, piece)) = before {
+                    let same_line = piece == p;
+                    match join(last, word, same_line.then_some(line.pass)) {
+                        Join::Glued if !same_line && read_twice(last, word) => skip = 1,
+                        Join::Glued if !same_line && thin_start(last, word) => {
+                            text.stray.push(text.chars.len());
+                        }
+                        Join::Glued => {}
+                        Join::Soft => text.space(SOFT),
+                        Join::Space => text.space(' '),
+                    }
+                }
+                let w = text.words.len();
+                text.words.push(word);
+                for (i, c) in word.text.chars().enumerate().skip(skip) {
+                    text.chars.push(clean(c));
+                    text.from.push(Some((w, i)));
+                }
+                before = Some((word, p));
+            }
+        }
+        text
+    }
+
+    fn space(&mut self, c: char) {
+        self.chars.push(c);
+        self.from.push(None);
+    }
+
+    /// The characters in `range`, soft spaces left out.
+    fn string(&self, range: Range<usize>) -> String {
+        self.chars[range].iter().filter(|&&c| c != SOFT).collect()
+    }
+
+    /// The box around the run's words.
+    fn bounds(&self) -> Option<Rect> {
+        self.words.iter().map(|w| w.rect).reduce(|a, b| a.union(&b))
+    }
+
+    /// The ranges of the pieces between spaces. Soft spaces don't split.
+    fn tokens(&self) -> Vec<Range<usize>> {
+        let mut tokens = Vec::new();
+        let mut start = None;
+        for (k, &c) in self.chars.iter().enumerate() {
+            match (c == ' ', start) {
+                (false, None) => start = Some(k),
+                (true, Some(s)) => {
+                    tokens.push(s..k);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = start {
+            tokens.push(s..self.chars.len());
+        }
+        tokens
+    }
+
+    /// The box to cover for the characters in `range`: the parts of the
+    /// words they're in, and the gaps between those words.
+    fn rect(&self, range: Range<usize>) -> Option<Rect> {
+        let mut covered: Option<Rect> = None;
+        let mut k = range.start;
+        while k < range.end {
+            if let Some((word, first)) = self.from[k] {
+                let mut last = first;
+                while k + 1 < range.end {
+                    match self.from[k + 1] {
+                        Some((w, i)) if w == word => {
+                            last = i;
+                            k += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let part = part(self.words[word], first, last);
+                covered = Some(covered.map_or(part, |c| c.union(&part)));
+            }
+            k += 1;
+        }
+        covered
+    }
+
+    /// Where character `k` starts, taking the characters of its word as
+    /// equally wide.
+    fn char_x(&self, k: usize) -> Option<f32> {
+        let (word, i) = self.from.get(k).copied().flatten()?;
+        let word = self.words[word];
+        let count = word.text.chars().count().max(1);
+        Some(word.rect.x + word.rect.width * i as f32 / count as f32)
+    }
+}
+
+/// The runs of text the rules read: each line, joined with the lines other
+/// passes read right beside it on the same row, as they can cut a word in
+/// two. Top to bottom, then left to right.
+fn runs(reading: &Reading) -> Vec<Text<'_>> {
+    let mut pieces: Vec<(&Line, Rect)> = reading
+        .lines
+        .iter()
+        .filter_map(|line| {
+            let bounds = line
+                .words
+                .iter()
+                .map(|w| w.rect)
+                .reduce(|a, b| a.union(&b))?;
+            Some((line, bounds))
+        })
+        .collect();
+    pieces.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    // Each run's pieces, and the box of the last piece, reaching as far
+    // right as any piece of the run.
+    let mut runs: Vec<(Vec<&Line>, Rect)> = Vec::new();
+    for (line, rect) in pieces {
+        match runs.iter_mut().find(|(_, end)| beside(end, &rect)) {
+            Some((run, end)) => {
+                run.push(line);
+                let right = end.right().max(rect.right());
+                *end = Rect {
+                    width: right - rect.x,
+                    ..rect
+                };
+            }
+            None => runs.push((vec![line], rect)),
+        }
+    }
+    let mut texts: Vec<Text> = runs.iter().map(|(run, _)| Text::new(run)).collect();
+    let top_left = |t: &Text| t.bounds().map_or((0.0, 0.0), |b| (b.y, b.x));
+    texts.sort_by(|a, b| {
+        top_left(a)
+            .partial_cmp(&top_left(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    texts
+}
+
+/// Whether a line in box `b` carries on the text of the line in box `a`:
+/// mostly at the same height, starting less than `GLUED` line heights after
+/// it ends (or before it ends, where the two overlap).
+fn beside(a: &Rect, b: &Rect) -> bool {
+    let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    shared >= 0.5 * a.height.min(b.height)
+        && b.x > a.x
+        && b.x - a.right() < GLUED * a.height.max(b.height)
+}
+
+/// How two words, read one after the other on a row, join up.
+enum Join {
+    Glued,
+    Soft,
+    Space,
+}
+
+/// How words `a` and `b` join up. `line` is the pass of the line holding
+/// both, if one does.
+fn join(a: &Word, b: &Word, line: Option<Pass>) -> Join {
+    // The line model put its spaces where it saw them.
+    if line == Some(Pass::Model) {
+        return Join::Space;
+    }
+    // A dash on its own separates things, as in `Inbox - Mail`.
+    if lone_dash(a) || lone_dash(b) {
+        return Join::Space;
+    }
+    let gap = (b.rect.x - a.rect.right()) / a.rect.height.max(b.rect.height);
+    let joiner = |c: Option<char>| c.is_some_and(|c| JOINERS.contains(&clean(c)));
+    let symbol = joiner(a.text.chars().last()) || joiner(b.text.chars().next());
+    if line == Some(Pass::CodeLine) && gap < TOUCHING && !symbol {
+        Join::Space
+    } else if gap < TIGHT || (gap < GLUED && symbol) {
+        Join::Glued
+    } else if gap < GLUED {
+        Join::Soft
+    } else {
+        Join::Space
+    }
+}
+
+fn lone_dash(word: &Word) -> bool {
+    let mut chars = word.text.chars().map(clean);
+    chars.next() == Some('-') && chars.next().is_none()
+}
+
+/// Whether two passes both read the sign where their pieces of a row
+/// overlap, as in `example.` `.org`.
+fn read_twice(a: &Word, b: &Word) -> bool {
+    let (last, first) = (
+        a.text.chars().last().map(clean),
+        b.text.chars().next().map(clean),
+    );
+    b.rect.x < a.rect.right() && last == first && last.is_some_and(|c| !c.is_alphanumeric())
+}
+
+/// Whether `b` starts with a thin letter right where `a` ends (see `THIN`).
+fn thin_start(a: &Word, b: &Word) -> bool {
+    let height = a.rect.height.max(b.rect.height);
+    let touching = b.rect.x - a.rect.right() < TIGHT * height;
+    let first = b.text.chars().next().map(clean);
+    let before = a.text.chars().last().map(clean);
+    touching
+        && first.is_some_and(|c| THIN.contains(&c))
+        && before.is_some_and(char::is_alphanumeric)
+}
+
+/// The part of `word`'s box that holds its characters `first..=last`. The
+/// OCR doesn't say where each character is, so this takes them as equally
+/// wide and goes half a character further on each side it cuts.
+fn part(word: &Word, first: usize, last: usize) -> Rect {
+    let count = word.text.chars().count();
+    let char_width = word.rect.width / count.max(1) as f32;
+    let x0 = if first == 0 {
+        word.rect.x
+    } else {
+        word.rect.x + char_width * (first as f32 - 0.5)
+    };
+    let x1 = if last + 1 >= count {
+        word.rect.right()
+    } else {
+        word.rect.x + char_width * (last as f32 + 1.5)
+    };
+    Rect {
+        x: x0,
+        width: x1 - x0,
+        ..word.rect
+    }
+}
+
+/// Drops hits that lie wholly inside another, such as a key-shaped piece of
+/// a longer token, so each piece of text is reported once.
+fn drop_contained(hits: Vec<Hit>) -> Vec<Hit> {
+    let inside = |a: &Hit, b: &Hit| {
+        a.parts.iter().all(|(run, r)| {
+            b.parts
+                .iter()
+                .any(|(other, s)| other == run && s.start <= r.start && r.end <= s.end)
+        })
+    };
+    let size = |h: &Hit| h.parts.iter().map(|(_, r)| r.len()).sum::<usize>();
+    let keep: Vec<bool> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, hit)| {
+            !hits.iter().enumerate().any(|(j, other)| {
+                j != i
+                    && inside(hit, other)
+                    && (size(other) > size(hit) || (size(other) == size(hit) && j < i))
+            })
+        })
+        .collect();
+    hits.into_iter()
+        .zip(keep)
+        .filter_map(|(hit, keep)| keep.then_some(hit))
+        .collect()
+}
+
+fn finding(texts: &[Text], hit: &Hit) -> Finding {
+    let text = hit
+        .parts
+        .iter()
+        .map(|(run, r)| texts[*run].string(r.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rects = hit.boxes.clone().unwrap_or_else(|| {
+        hit.parts
+            .iter()
+            .filter_map(|(run, r)| texts[*run].rect(r.clone()))
+            .collect()
+    });
+    Finding {
+        rule: hit.rule,
+        text,
+        rects,
+    }
+}
+
+/// Lines to test rules on.
+#[cfg(test)]
+mod testing {
+    use crate::{Line, Pass, Rect, Word};
+
+    /// Every character is this wide; every line is 10 px high.
+    pub const CHAR: f32 = 6.0;
+
+    /// A line of words a real space apart, at the top of the image.
+    pub fn spaced(words: &[&str]) -> Line {
+        layout(words, 8.0, 0.0)
+    }
+
+    /// A line of words 3 px apart, as Windows OCR splits glued code.
+    pub fn glued(words: &[&str]) -> Line {
+        layout(words, 3.0, 0.0)
+    }
+
+    /// A line of words `gap` px apart, `y` px from the top.
+    pub fn layout(words: &[&str], gap: f32, y: f32) -> Line {
+        let mut x = 0.0;
+        let words = words
+            .iter()
+            .map(|text| {
+                let width = CHAR * text.chars().count() as f32;
+                let word = Word {
+                    text: text.to_string(),
+                    rect: Rect {
+                        x,
+                        y,
+                        width,
+                        height: 10.0,
+                    },
+                };
+                x += width + gap;
+                word
+            })
+            .collect();
+        Line {
+            words,
+            pass: Pass::First,
+        }
+    }
+
+    /// `line` moved `dx` px to the right.
+    pub fn shifted(mut line: Line, dx: f32) -> Line {
+        for word in &mut line.words {
+            word.rect.x += dx;
+        }
+        line
+    }
+
+    /// A key-shaped string, built at run time so that no secret scanner
+    /// finds a key in the source: `prefix` and then `len` letters and digits.
+    pub fn key(prefix: &str, len: usize) -> String {
+        let body: String = "AbCd2345EfGh6789".chars().cycle().take(len).collect();
+        format!("{prefix}{body}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{CHAR, glued, layout, shifted, spaced};
+    use super::*;
+
+    fn text_of(line: &Line) -> String {
+        Text::new(&[line]).chars.iter().collect()
+    }
+
+    #[test]
+    fn words_split_at_a_symbol_join_up_and_real_spaces_stay() {
+        assert_eq!(text_of(&glued(&["KEY", "=", "value"])), "KEY=value");
+        assert_eq!(
+            text_of(&glued(&["lena", "@example.com"])),
+            "lena@example.com"
+        );
+        assert_eq!(text_of(&spaced(&["KEY", "=", "value"])), "KEY = value");
+        // Close, but letters on both sides: a code split at a narrow letter,
+        // or a space in a narrow font.
+        assert_eq!(text_of(&glued(&["sk_l", "ive"])), "sk_l\u{2009}ive");
+    }
+
+    #[test]
+    fn the_line_models_spaces_and_lone_dashes_stay_apart() {
+        let mut line = glued(&["To:", "lena@example.com"]);
+        line.pass = Pass::Model;
+        assert_eq!(text_of(&line), "To: lena@example.com");
+        assert_eq!(
+            text_of(&glued(&["Inbox", "-", "lena@example.com", "-", "Mail"])),
+            "Inbox - lena@example.com - Mail"
+        );
+    }
+
+    #[test]
+    fn pieces_of_a_row_read_apart_join_up() {
+        // The line model read the end of a row that Windows OCR read the
+        // start of, cutting a word in two. Far to the right is another run.
+        let start = layout(&["KEY=sk_l"], 8.0, 0.0);
+        let mut end = shifted(layout(&["ive_abc", "x"], 8.0, 1.0), 8.0 * CHAR + 1.0);
+        end.pass = Pass::Model;
+        let far = shifted(layout(&["Saved"], 8.0, 0.0), 500.0);
+        // Two passes that both read the dot where their pieces overlap.
+        let address = layout(&["lena@example."], 8.0, 30.0);
+        let tld = shifted(layout(&[".org"], 8.0, 30.0), 12.0 * CHAR);
+        let reading = Reading {
+            lines: vec![far, tld, end, address, start],
+            ..Reading::default()
+        };
+        assert_eq!(
+            run_texts(&reading),
+            vec!["KEY=sk_live_abc x", "Saved", "lena@example.org"]
+        );
+    }
+
+    #[test]
+    fn look_alikes_are_cleaned_in_the_text() {
+        assert_eq!(
+            text_of(&spaced(&["granite—systems", "2Ø26"])),
+            "granite-systems 2026"
+        );
+    }
+
+    #[test]
+    fn a_box_covers_whole_words_and_cut_ones_with_a_margin() {
+        let line = spaced(&["Token", "KEY=abcdef"]);
+        let text = Text::new(&[&line]);
+        let word = line.words[1].rect;
+        // "abcdef" is the end of the second word, from its fifth character.
+        let cut = text.rect(10..16).unwrap();
+        assert_eq!(cut.x, word.x + CHAR * 3.5);
+        assert_eq!(cut.right(), word.right());
+        // Both words, and the space between them.
+        let both = text.rect(0..16).unwrap();
+        assert_eq!((both.x, both.right()), (0.0, word.right()));
+        assert!(text.rect(5..6).is_none(), "the space alone has no box");
+    }
+
+    #[test]
+    fn tokens_are_the_space_separated_pieces() {
+        let line = spaced(&["12", "MIIE", "x"]);
+        assert_eq!(Text::new(&[&line]).tokens(), vec![0..2, 3..7, 8..9]);
+        // A soft space doesn't split a piece.
+        let line = glued(&["MII", "Ex"]);
+        assert_eq!(Text::new(&[&line]).tokens(), vec![0..6]);
+    }
+
+    #[test]
+    fn detect_reports_what_matched_and_where() {
+        let reading = Reading {
+            lines: vec![spaced(&["Mail", "lena@example.com", "today"])],
+            ..Reading::default()
+        };
+        let found = detect(&reading);
+        assert_eq!(
+            found,
+            vec![Finding {
+                rule: "email",
+                text: "lena@example.com".into(),
+                rects: vec![reading.lines[0].words[1].rect],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_hit_inside_another_is_dropped() {
+        let hit = |line, chars: Range<usize>| Hit {
+            rule: "test",
+            parts: vec![(line, chars)],
+            boxes: None,
+        };
+        let kept = drop_contained(vec![
+            hit(0, 2..5),
+            hit(0, 0..10),
+            hit(1, 2..5),
+            hit(0, 0..10),
+        ]);
+        let parts: Vec<_> = kept.iter().map(|h| h.parts[0].clone()).collect();
+        assert_eq!(parts, vec![(0, 0..10), (1, 2..5)]);
+    }
+}
