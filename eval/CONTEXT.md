@@ -41,4 +41,4 @@ Do NOT load: the images themselves into the repo, or reports and drawings into c
 
 ## Check
 
-A person reads the "all v0.1 labels" row, the skipped count and the misses list of the `ocr` report, and the "first rules' labels" row, the marks not on labeled text and the misses list of the `detect` report, then records the results in `docs/plan.md`. Published numbers must credit ScreenLeak.
+A person reads the "all v0.1 labels" row, the skipped count and the misses list of the `ocr` report, and the "all with a rule" row, the marks not on labeled text and the misses list of the `detect` report, then records the results in `docs/plan.md`. Published numbers must credit ScreenLeak.

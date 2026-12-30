@@ -16,9 +16,18 @@ use snipscrub_core::{Reading, Rect};
 
 use crate::{FLAGGED, Record, Span, covered_share, in_v01, load_records, pages, saved};
 
-/// Labels the first rules are meant to find: emails, and keys with a known
-/// format (ScreenLeak labels those `secret`).
-const FIRST_RULES: &[&str] = &["private_email", "api_key", "jwt", "private_key", "secret"];
+/// Labels the rules are meant to find so far (ScreenLeak labels keys with a
+/// known format `secret`).
+const RULED: &[&str] = &[
+    "private_email",
+    "api_key",
+    "jwt",
+    "private_key",
+    "secret",
+    "ip_address",
+    "card_number",
+    "private_phone",
+];
 /// A labeled value counts as found when the rules' boxes cover at least this
 /// share of its width...
 const FOUND: f32 = 0.5;
@@ -164,7 +173,7 @@ impl Score {
             score.coverage_sum += f64::from(coverage);
             score.found += usize::from(coverage >= FOUND);
             score.covered += usize::from(coverage >= COVERED);
-            if FIRST_RULES.contains(&span.label.as_str()) && coverage < COVERED {
+            if RULED.contains(&span.label.as_str()) && coverage < COVERED {
                 self.misses.push(Miss {
                     image: record.id.clone(),
                     label: span.label.clone(),
@@ -217,14 +226,14 @@ impl Score {
              | label | rules | values | found | covered | avg coverage |\n\
              |---|---|---|---|---|---|"
         );
-        let mut first = LabelScore::default();
+        let mut ruled = LabelScore::default();
         for (label, score) in &self.labels {
-            let rules = if FIRST_RULES.contains(&label.as_str()) {
-                first.values += score.values;
-                first.found += score.found;
-                first.covered += score.covered;
-                first.coverage_sum += score.coverage_sum;
-                "first"
+            let rules = if RULED.contains(&label.as_str()) {
+                ruled.values += score.values;
+                ruled.found += score.found;
+                ruled.covered += score.covered;
+                ruled.coverage_sum += score.coverage_sum;
+                "yes"
             } else if in_v01(label) {
                 "v0.1"
             } else {
@@ -232,11 +241,11 @@ impl Score {
             };
             let _ = writeln!(s, "| {label} | {rules} | {} |", row(score));
         }
-        let _ = writeln!(s, "| **first rules' labels** | first | {} |", row(&first));
+        let _ = writeln!(s, "| **all with a rule** | yes | {} |", row(&ruled));
         let _ = writeln!(
             s,
             "\nFound: at least {:.0}% of its width covered; covered: {:.0}% or more. Rules \
-             `first` are in this step; `v0.1` come later in v0.1, `later` after it.",
+             `yes`: a rule looks for it; `v0.1`: one comes in v0.1; `later`: after it.",
             FOUND * 100.0,
             COVERED * 100.0
         );
@@ -275,7 +284,7 @@ impl Score {
         let flagged = self.misses.iter().filter(|m| m.flagged).count();
         let _ = writeln!(
             s,
-            "\nOf the {} first rules' values not covered, {flagged} lie in areas the read step \
+            "\nOf the {} values with a rule not covered, {flagged} lie in areas the read step \
              flagged for review.",
             self.misses.len()
         );
@@ -301,7 +310,7 @@ impl Score {
         let mut s = format!("# Detection: {name}\n\n{}", self.summary(name));
         let _ = writeln!(
             s,
-            "\n## First rules' labels not covered\n\n\
+            "\n## Labels with a rule, not covered\n\n\
              | image | label | value | covered | flagged | what was read there |\n\
              |---|---|---|---|---|---|"
         );

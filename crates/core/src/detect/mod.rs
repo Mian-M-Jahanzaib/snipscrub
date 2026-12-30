@@ -8,12 +8,17 @@
 //! characters it's made of) rather than exact text, so a misread character
 //! inside a key doesn't stop it being found (docs/decisions/0008, 0010).
 //!
-//! One rule per file: `email`, `keys` (keys and tokens with a known format)
-//! and `private_key`.
+//! One rule per file: `email`, `keys` (keys and tokens with a known format),
+//! `private_key`, `ip`, `card` and `phone`. The last three share `number`,
+//! which reads digits.
 
+mod card;
 mod clean;
 mod email;
+mod ip;
 mod keys;
+mod number;
+mod phone;
 mod private_key;
 
 use std::ops::Range;
@@ -36,6 +41,10 @@ const JOINERS: &[char] = &[
 /// between them were placed by the line model, which saw a space there:
 /// Windows OCR's words keep apart.
 const TOUCHING: f32 = 0.05;
+/// Pieces of a row that different passes read are one run when they're this
+/// close, in line heights: a space between two words leaves up to about 0.95,
+/// and columns are further apart.
+const SAME_RUN: f32 = 1.0;
 /// Letters so thin that where two passes' pieces of a row meet, one may be
 /// the edge of the letter before, read again: `SG` `i.ZRr9`.
 const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
@@ -44,6 +53,10 @@ const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
 /// but a narrow font's real spaces are as wide. The rules for keys read
 /// across it; the email rule takes it as a space.
 const SOFT: char = '\u{2009}';
+
+/// The rules that see one run of text at a time.
+const RULES: &[fn(&Text) -> Vec<Match>] =
+    &[email::find, keys::find, ip::find, card::find, phone::find];
 
 /// Sensitive text a rule found, and the boxes to cover.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,12 +75,12 @@ pub fn detect(reading: &Reading) -> Vec<Finding> {
     let texts = runs(reading);
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
-        for found in email::find(text).into_iter().chain(keys::find(text)) {
-            hits.push(Hit {
+        for find in RULES {
+            hits.extend(find(text).into_iter().map(|found| Hit {
                 rule: found.rule,
                 parts: vec![(run, found.chars)],
                 boxes: None,
-            });
+            }));
         }
     }
     hits.extend(private_key::find(&texts));
@@ -274,13 +287,13 @@ fn runs(reading: &Reading) -> Vec<Text<'_>> {
 }
 
 /// Whether a line in box `b` carries on the text of the line in box `a`:
-/// mostly at the same height, starting less than `GLUED` line heights after
-/// it ends (or before it ends, where the two overlap).
+/// mostly at the same height, starting less than `SAME_RUN` line heights
+/// after it ends (or before it ends, where the two overlap).
 fn beside(a: &Rect, b: &Rect) -> bool {
     let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
     shared >= 0.5 * a.height.min(b.height)
         && b.x > a.x
-        && b.x - a.right() < GLUED * a.height.max(b.height)
+        && b.x - a.right() < SAME_RUN * a.height.max(b.height)
 }
 
 /// How two words, read one after the other on a row, join up.

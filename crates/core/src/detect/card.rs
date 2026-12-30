@@ -1,0 +1,213 @@
+//! Payment card numbers: they start like a card a network issues, have as
+//! many digits as its cards do, and end with the check digit the rest gives
+//! (the Luhn checksum, docs/decisions/0004). Masked numbers (`•••• 4242`)
+//! and order numbers aren't long enough or don't add up.
+
+use super::number;
+use super::{Match, SOFT, Text};
+
+const RULE: &str = "card-number";
+/// The most digits a card number has.
+const LONGEST: usize = 19;
+
+pub(super) fn find(text: &Text) -> Vec<Match> {
+    let c = &text.chars;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < c.len() {
+        match card_at(c, at) {
+            Some(end) => {
+                found.push(Match {
+                    rule: RULE,
+                    chars: at..end,
+                });
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    found
+}
+
+/// Where a card number starting at `at` ends, if one does.
+fn card_at(c: &[char], at: usize) -> Option<usize> {
+    if !number::starts(c, at, &['.', '-']) {
+        return None;
+    }
+    let mut digits = Vec::new();
+    let mut sure = 0;
+    // How many digits come before each space or dash.
+    let mut breaks = Vec::new();
+    let mut card = None;
+    let mut k = at;
+    while let Some(group) = number::group(c, k).filter(|g| !g.cut) {
+        k = group.chars.end;
+        sure += group.sure;
+        digits.extend(group.digits);
+        if digits.len() > LONGEST {
+            break;
+        }
+        // Most of it has to have been read as digits.
+        if 4 * sure >= 3 * digits.len()
+            && issued(&digits)
+            && grouped(digits.len(), &breaks)
+            && luhn(&digits)
+            && !number::goes_on(c, k, &['-', '.'])
+        {
+            card = Some(k);
+        }
+        let Some(next) = after_gap(c, k) else {
+            break;
+        };
+        // The OCR puts soft spaces where there may be nothing.
+        if c[k..next] != [SOFT] {
+            breaks.push(digits.len());
+        }
+        k = next;
+    }
+    card
+}
+
+/// Where the next group of digits starts: after a space, or after a dash
+/// that may have a space on either side.
+fn after_gap(c: &[char], k: usize) -> Option<usize> {
+    let dash = k + usize::from(number::space(c, k));
+    if c.get(dash) == Some(&'-') {
+        Some(dash + 1 + usize::from(number::space(c, dash + 1)))
+    } else {
+        (dash > k).then_some(dash)
+    }
+}
+
+/// Whether a card number may start like `digits` and be as long: Visa,
+/// Mastercard, Maestro, American Express, Diners Club, JCB, Discover and
+/// UnionPay.
+fn issued(digits: &[u32]) -> bool {
+    let first = |n: usize| digits.iter().take(n).fold(0, |v, d| v * 10 + d);
+    match digits.len() {
+        13 => first(1) == 4,
+        14 => matches!(first(2), 36 | 38 | 39) || matches!(first(3), 300..=305),
+        15 => matches!(first(2), 34 | 37),
+        16 => {
+            matches!(first(1), 4 | 6)
+                || matches!(first(2), 50..=58)
+                || matches!(first(4), 2221..=2720 | 3528..=3589)
+        }
+        17 | 18 => first(2) == 62,
+        19 => first(1) == 4 || first(2) == 62,
+        _ => false,
+    }
+}
+
+/// Whether the digits are split up only where cards split them: in fours,
+/// or as 4-6-5 and 4-6-4 on 14 and 15-digit cards.
+fn grouped(len: usize, breaks: &[usize]) -> bool {
+    breaks.iter().all(|at| match len {
+        14 | 15 => matches!(at, 4 | 10),
+        _ => at % 4 == 0,
+    })
+}
+
+/// The checksum every card number passes: from the right, every second
+/// digit counts double (its digits added up), and the sum ends in 0.
+fn luhn(digits: &[u32]) -> bool {
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &d)| match i % 2 {
+            0 => d,
+            _ if d > 4 => 2 * d - 9,
+            _ => 2 * d,
+        })
+        .sum();
+    sum % 10 == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{glued, spaced};
+    use super::*;
+    use crate::Line;
+
+    fn cards(words: &[&str]) -> Vec<String> {
+        cards_in(&spaced(words))
+    }
+
+    fn cards_in(line: &Line) -> Vec<String> {
+        let text = Text::new(&[line]);
+        find(&text)
+            .into_iter()
+            .map(|m| text.string(m.chars))
+            .collect()
+    }
+
+    /// The networks' published test numbers.
+    #[test]
+    fn finds_cards_of_every_network() {
+        for number in [
+            "4242424242424242",
+            "4222222222222",
+            "5555555555554444",
+            "2223003122003222",
+            "378282246310005",
+            "36227206271667",
+            "3530111333300000",
+            "6011111111111117",
+            "6200000000000005",
+        ] {
+            assert_eq!(cards(&[number]), vec![number]);
+        }
+    }
+
+    #[test]
+    fn finds_grouped_cards_and_what_the_ocr_made_of_them() {
+        for (words, card) in [
+            (
+                &["Card", "4242", "4242", "4242", "4242", "exp", "08/28"][..],
+                "4242 4242 4242 4242",
+            ),
+            (&["card=5105-1051-0510-5100"], "5105-1051-0510-5100"),
+            (&["3782", "822463", "10005"], "3782 822463 10005"),
+            // Dashes with spaces around them, zeros and ones as letters.
+            (
+                &["4242", "¯", "4242", "¯4242", "¯", "4242"],
+                "4242 - 4242 -4242 - 4242",
+            ),
+            (&["4OOO", "0000", "0000", "0O85."], "4OOO 0000 0000 0O85"),
+            (&["6011", "1111", "111l", "1117"], "6011 1111 111l 1117"),
+            // The next column's number isn't part of it.
+            (
+                &["4000", "0000", "0000", "0085", "1200"],
+                "4000 0000 0000 0085",
+            ),
+        ] {
+            assert_eq!(cards(words), vec![card], "{words:?}");
+        }
+        let line = glued(&["40000000", "00000085"]);
+        assert_eq!(cards_in(&line), vec!["4000000000000085"]);
+    }
+
+    #[test]
+    fn leaves_other_numbers_alone() {
+        for words in [
+            // One digit off, or not a card's first digits.
+            &["4242424242424241"][..],
+            &["1735689600000"],
+            &["9242424242424242"],
+            // Order numbers and masked cards.
+            &["4860-0583-4156"],
+            &["****", "****", "****", "4242"],
+            &["ending", "in", "4242"],
+            // Part of something longer.
+            &["42424242424242424242"],
+            &["0.4242424242424242"],
+            &["a4242424242424242"],
+            &["4242424242424242f"],
+            // Not split where cards are.
+            &["42", "424242", "42424242"],
+        ] {
+            assert!(cards(words).is_empty(), "{words:?}");
+        }
+    }
+}
