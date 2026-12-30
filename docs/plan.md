@@ -10,14 +10,14 @@ status: in progress
 - [x] `snipscrub ocr` prints what was read, with word boxes (`--crop` reads part of an image)
 - [x] Measure how much sensitive text the OCR reads correctly on the 30-image sample (`eval`)
 - [x] Decide whether Windows OCR is good enough or PaddleOCR is needed: [0008](decisions/0008-windows-ocr-with-second-pass.md)
-- [ ] Second read pass: find text areas the first pass skipped, re-read them cropped at 2x ([0008](decisions/0008-windows-ocr-with-second-pass.md))
+- [x] Second read pass: find text areas the first pass skipped, re-read them cropped at 2x ([0008](decisions/0008-windows-ocr-with-second-pass.md))
 - [ ] First rules: emails and a handful of known key formats, after look-alike cleanup (`—` to `-`, `Ø` to `0`)
 - [ ] A minimal Tauri tray app builds and runs
 - [ ] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
 
 Check: decision 0008 is accepted, and the first rules find most emails and keys in the sample.
 
-Last measured (2026-12-30, ScreenLeak sample, 1x): 98% of v0.1 labeled text read exactly or with a few wrong characters (75% exactly); OCR median 224 ms per image. One secret skipped entirely by the first pass.
+Last measured (2026-12-30, ScreenLeak sample, 1x, both passes): 98% of v0.1 labeled text read exactly or with a few wrong characters (75% exactly), average similarity 0.984; no labeled text skipped and no area flagged unreadable; median about 120 ms per image for both passes.
 
 ## M2 - Core library and command-line tool (weeks 3-6)
 

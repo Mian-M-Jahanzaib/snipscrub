@@ -13,7 +13,7 @@ Do NOT load: `eval/`, `docs/decisions/`.
 
 | Command | What it does | Status |
 |---|---|---|
-| `snipscrub ocr <image> [--scale N] [--boxes]` | prints the text read, optionally with word boxes | done |
+| `snipscrub ocr <image> [--boxes] [--crop x,y,w,h] [--scale N]` | prints the text both read passes found, optionally with word boxes. Lines from the second pass start with `+`; text that couldn't be read is listed with `?` | done |
 | `snipscrub scan <image>` | lists what would be covered | planned (M2) |
 | `snipscrub clean <image> -o <out>` | writes the redacted image | planned (M2) |
 

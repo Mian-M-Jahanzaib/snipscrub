@@ -16,11 +16,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print the text SnipScrub reads in an image, one line per row of text
+    /// Print the text SnipScrub reads in an image, one line per row of text.
+    /// Lines found by the second pass start with "+"; text that couldn't be
+    /// read at all is listed at the end, starting with "?"
     Ocr {
         /// PNG or JPEG file to read
         image: PathBuf,
-        /// Enlarge the image this many times before reading (small text often reads better at 2)
+        /// Enlarge the image this many times before the first pass (1 reads best, see docs/decisions/0008)
         #[arg(long, default_value_t = 1.0)]
         scale: f32,
         /// Also print every word's box as x,y,width,height in pixels
@@ -71,6 +73,15 @@ fn main() -> Result<()> {
 #[cfg(windows)]
 fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> Result<()> {
     use snipscrub_core::read::Reader;
+    use snipscrub_core::{Pass, Rect};
+    use std::time::Instant;
+
+    fn format_rect(r: &Rect) -> String {
+        format!(
+            "{:>5.0},{:>5.0},{:>4.0},{:>3.0}",
+            r.x, r.y, r.width, r.height
+        )
+    }
 
     let mut image = image::open(path)
         .with_context(|| format!("couldn't open {}", path.display()))?
@@ -85,21 +96,43 @@ fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> R
         image = image::imageops::crop_imm(&image, c.x, c.y, width, height).to_image();
     }
     let reader = Reader::new()?;
-    let lines = reader.read(&image, scale)?;
+    let started = Instant::now();
+    let first = reader.first_pass(&image, scale)?;
+    let reading = reader.second_pass(&image, first)?;
+    let elapsed = started.elapsed();
 
-    for line in &lines {
-        println!("{}", line.text());
+    for line in &reading.lines {
+        let mark = match line.pass {
+            Pass::First => "",
+            Pass::Second => "+ ",
+        };
+        println!("{mark}{}", line.text());
         if boxes {
             for word in &line.words {
-                let r = word.rect;
-                println!(
-                    "    {:>5.0},{:>5.0},{:>4.0},{:>3.0}  {}",
-                    r.x, r.y, r.width, r.height, word.text
-                );
+                println!("    {}  {}", format_rect(&word.rect), word.text);
             }
         }
     }
-    eprintln!("{} lines, language {}", lines.len(), reader.language()?);
+    for area in &reading.unreadable {
+        println!(
+            "? unreadable text at {}",
+            format_rect(area).replace(' ', "")
+        );
+    }
+
+    let second = reading
+        .lines
+        .iter()
+        .filter(|l| l.pass == Pass::Second)
+        .count();
+    eprintln!(
+        "{} lines ({second} from re-reading {} skipped areas), {} unreadable, {} ms, language {}",
+        reading.lines.len(),
+        reading.reread.len(),
+        reading.unreadable.len(),
+        elapsed.as_millis(),
+        reader.language()?
+    );
     Ok(())
 }
 
