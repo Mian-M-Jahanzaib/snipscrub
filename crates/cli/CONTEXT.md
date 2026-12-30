@@ -13,9 +13,11 @@ Do NOT load: `eval/`, `docs/decisions/`.
 
 | Command | What it does | Status |
 |---|---|---|
-| `snipscrub ocr <image> [--boxes] [--crop x,y,w,h] [--scale N]` | prints the text both read passes found, optionally with word boxes. Lines from the second pass start with `+`; text that couldn't be read is listed with `?` | done |
+| `snipscrub ocr <image> [--boxes] [--crop x,y,w,h] [--scale N] [--no-model]` | prints the text both read passes found, optionally with word boxes. Lines the second pass found start with `+` (Windows OCR) or `*` (the line model), lines the line model read parts of again start with `~`, and text that couldn't be read is listed with `?`. `--no-model` reads with Windows OCR alone, to compare | done |
 | `snipscrub scan <image>` | lists what would be covered | planned (M2) |
 | `snipscrub clean <image> -o <out>` | writes the redacted image | planned (M2) |
+
+Reading needs `onnxruntime.dll` next to the program unless `--no-model` is given: see [crates/core/CONTEXT.md](../core/CONTEXT.md).
 
 ## Check
 

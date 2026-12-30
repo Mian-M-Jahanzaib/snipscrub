@@ -33,10 +33,11 @@ Names, addresses and faces come after v0.1.
 
 ## Build from source
 
-You need Windows 10 or 11, [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools.
+You need Windows 10 or 11, [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools. Reading text also needs ONNX Runtime 1.17 or later: download `onnxruntime-win-x64-<version>.zip` from the [ONNX Runtime releases](https://github.com/microsoft/onnxruntime/releases) and copy its `lib\onnxruntime.dll` next to the built program.
 
 ```
 cargo build --release
+copy <unzipped folder>\lib\onnxruntime.dll target\release\
 cargo run --release -p snipscrub -- ocr path\to\screenshot.png
 ```
 

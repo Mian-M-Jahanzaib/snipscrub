@@ -12,16 +12,16 @@ status: in progress
 - [x] Decide whether Windows OCR is good enough or PaddleOCR is needed: [0008](decisions/0008-windows-ocr-with-second-pass.md)
 - [x] Second read pass: find text areas the first pass skipped, re-read them cropped at 2x ([0008](decisions/0008-windows-ocr-with-second-pass.md))
 - [x] Generated test set: 200 Windows-style screenshots (editors, terminals, mail, chat, browser pages, spreadsheets, Notepad) with fake data, light and dark themes, 1x to 2x scaling (`eval`, `generate`)
-- [ ] Code fonts: Windows OCR skips glued `KEY=value` text in Cascadia Mono and Lucida Console, the Windows Terminal and console fonts; enlarging and separating the text don't fix it
+- [x] Code fonts: Windows OCR skips or garbles glued `KEY=value` text in Cascadia Mono and Lucida Console, so PaddleOCR's line model reads what it skipped and the parts of lines that may hold secrets ([0009](decisions/0009-line-model-for-code-text.md))
 - [ ] First rules: emails and a handful of known key formats, after look-alike cleanup (`—` to `-`, `Ø` to `0`)
 - [ ] A minimal Tauri tray app builds and runs
 - [ ] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
 
-Check: decision 0008 is accepted, and the first rules find most emails and keys in the sample.
+Check: decisions 0008 and 0009 are accepted, and the first rules find most emails and keys in the sample.
 
-Last measured (2026-12-30, ScreenLeak sample, 1x, both passes): 98% of v0.1 labeled text read exactly or with a few wrong characters (75% exactly), average similarity 0.984; no labeled text skipped and no area flagged unreadable; median about 120 ms per image for both passes.
+Last measured (2026-12-31, ScreenLeak sample, 1x, both passes with the line model): 100% of v0.1 labeled text read exactly or with a few wrong characters (90% exactly), average similarity 0.996; no labeled text skipped and no area flagged unreadable; median about 200 ms per image (110 ms without the line model).
 
-Last measured (2026-12-31, generated set, seed 1, 1x, both passes): 79% of 1,760 v0.1 labeled spans read exactly or with a few wrong characters (58% exactly), average similarity 0.907, 112 skipped. Mail 98%, spreadsheets 96%, browser pages 83%, terminals 72%, editors 53%; UI fonts (Segoe UI, Calibri, Arial) 91-94%, code fonts 48-71%. Median 86 ms per image for both passes.
+Last measured (2026-12-31, generated set, seed 1, 1x, both passes with the line model): 95% of 1,760 v0.1 labeled spans read exactly or with a few wrong characters (84% exactly), average similarity 0.978, 20 skipped (112 without the line model). Mail 99%, spreadsheets 98%, terminals 93%, browser pages, chat, editors and Notepad 92%; UI fonts (Segoe UI, Calibri, Arial) 96-98%, code fonts 90-97%. Median about 300 ms per image, slowest 2.5 s (a screen of terminal logs).
 
 ## M2 - Core library and command-line tool (weeks 3-6)
 
@@ -54,6 +54,7 @@ Check: a screenshot taken with Win+Shift+S and pasted within one second arrives 
 status: not started
 
 - [ ] Installer, plus an application for free open-source code signing (SignPath Foundation)
+- [ ] Ship Microsoft's `onnxruntime.dll` next to the program, with its MIT license in the notices ([0009](decisions/0009-line-model-for-code-text.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)
 - [ ] Release on GitHub, then winget
 - [ ] Launch posts

@@ -2,3 +2,5 @@
 *.png binary
 *.jpg binary
 *.jpeg binary
+# Model files stay byte-for-byte as published, so their checksums can be checked.
+crates/core/models/*/** binary

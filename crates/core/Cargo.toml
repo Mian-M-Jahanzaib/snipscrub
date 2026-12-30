@@ -13,4 +13,5 @@ image.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ort.workspace = true
 windows.workspace = true

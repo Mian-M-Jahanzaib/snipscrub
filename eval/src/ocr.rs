@@ -86,21 +86,42 @@ struct Miss {
 struct SecondPass {
     image: String,
     reread: Vec<Rect>,
+    /// Each line it read or read again, marked as the CLI marks them.
     found: Vec<String>,
     unreadable: Vec<Rect>,
 }
 
+/// How long one image took to read, and what the second pass did in it.
+struct Timing {
+    image: String,
+    first_ms: f64,
+    second_ms: f64,
+    areas: usize,
+    model_lines: usize,
+    code_lines: usize,
+}
+
+/// How many of the slowest images the report lists.
+const SLOWEST: usize = 10;
+
 #[derive(Default)]
 struct Run {
+    /// Whether the reader had the line model.
+    model: bool,
     images: usize,
     scores: BTreeMap<String, LabelScore>,
     misses: Vec<Miss>,
     second_passes: Vec<SecondPass>,
+    timings: Vec<Timing>,
     first_ms: Vec<f64>,
     second_ms: Vec<f64>,
     total_ms: Vec<f64>,
     reread: Vec<usize>,
     unreadable: Vec<usize>,
+    /// Lines the line model read in re-read areas, per image.
+    model_lines: Vec<usize>,
+    /// First-pass lines the line model read parts of again, per image.
+    code_lines: Vec<usize>,
     /// v0.1 spans not read nearly right after both passes...
     v01_missed: usize,
     /// ...and how many of them lie in an unreadable area.
@@ -126,15 +147,32 @@ fn split_values(record: &Record) -> [String; 4] {
     ]
 }
 
-pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<()> {
+/// The mark the CLI puts before a line from this pass.
+fn mark(pass: Pass) -> &'static str {
+    match pass {
+        Pass::First => "",
+        Pass::Second => "+ ",
+        Pass::Model => "* ",
+        Pass::CodeLine => "~ ",
+    }
+}
+
+pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool, model: bool) -> Result<()> {
     let records = load_records(data)?;
-    let reader = Reader::new()?;
+    let reader = if model {
+        Reader::new()?
+    } else {
+        Reader::windows_only()?
+    };
     let draw_dir = out.join("draw");
     if save_drawings {
         fs::create_dir_all(&draw_dir)?;
     }
 
-    let mut run = Run::default();
+    let mut run = Run {
+        model,
+        ..Run::default()
+    };
     for record in &records {
         let path = image_path(data, record)?;
         let image = image::open(&path)
@@ -144,6 +182,8 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
         let started = Instant::now();
         let first = reader.first_pass(&image, scale)?;
         let first_ms = elapsed_ms(started);
+        // The second pass can replace first-pass lines, so keep their text.
+        let first_page = page_text(first.iter());
         let started = Instant::now();
         let reading = reader.second_pass(&image, first)?;
         let second_ms = elapsed_ms(started);
@@ -154,21 +194,32 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
         run.total_ms.push(first_ms + second_ms);
         run.reread.push(reading.reread.len());
         run.unreadable.push(reading.unreadable.len());
-        if !reading.reread.is_empty() {
+        let count = |pass| reading.lines.iter().filter(|l| l.pass == pass).count();
+        run.model_lines.push(count(Pass::Model));
+        run.code_lines.push(count(Pass::CodeLine));
+        run.timings.push(Timing {
+            image: record.id.clone(),
+            first_ms,
+            second_ms,
+            areas: reading.reread.len(),
+            model_lines: count(Pass::Model),
+            code_lines: count(Pass::CodeLine),
+        });
+        let found: Vec<String> = reading
+            .lines
+            .iter()
+            .filter(|l| l.pass != Pass::First)
+            .map(|l| format!("{}{}", mark(l.pass), l.text()))
+            .collect();
+        if !reading.reread.is_empty() || !found.is_empty() {
             run.second_passes.push(SecondPass {
                 image: record.id.clone(),
                 reread: reading.reread.clone(),
-                found: reading
-                    .lines
-                    .iter()
-                    .filter(|l| l.pass == Pass::Second)
-                    .map(|l| l.text())
-                    .collect(),
+                found,
                 unreadable: reading.unreadable.clone(),
             });
         }
 
-        let first_page = page_text(reading.lines.iter().filter(|l| l.pass == Pass::First));
         let both_page = page_text(reading.lines.iter());
         let splits = split_values(record);
         // Look-alikes matter to the detect step, not to reading.
@@ -225,7 +276,8 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
     let dataset = data
         .file_name()
         .map_or_else(|| "data".into(), |name| name.to_string_lossy());
-    let report_path = out.join(format!("ocr-{dataset}-scale-{scale}.md"));
+    let reader_name = if model { "" } else { "-no-model" };
+    let report_path = out.join(format!("ocr-{dataset}-scale-{scale}{reader_name}.md"));
     fs::write(&report_path, run.report(scale, save_drawings))?;
     print!("{}", run.summary(scale));
     println!("\nFull report: {}", report_path.display());
@@ -271,9 +323,15 @@ fn spread(values: &[f64]) -> (f64, f64) {
 impl Run {
     fn summary(&self, scale: f32) -> String {
         let mut s = String::new();
+        let reader = if self.model {
+            "Windows OCR and the line model"
+        } else {
+            "Windows OCR alone (no line model)"
+        };
         let _ = writeln!(
             s,
-            "Both passes, first pass at scale {scale}: share of labeled text read correctly\n"
+            "Both passes with {reader}, first pass at scale {scale}: share of labeled text \
+             read correctly\n"
         );
         let _ = writeln!(
             s,
@@ -331,6 +389,16 @@ impl Run {
             self.reread.iter().max().unwrap_or(&0),
             self.unreadable.iter().max().unwrap_or(&0),
         );
+        if self.model {
+            let model_lines: usize = self.model_lines.iter().sum();
+            let code_lines: usize = self.code_lines.iter().sum();
+            let _ = writeln!(
+                s,
+                "Line model: read {model_lines} lines in re-read areas, and replaced parts of \
+                 {code_lines} first-pass lines that may hold secrets (most in one image: {}).",
+                self.code_lines.iter().max().unwrap_or(&0),
+            );
+        }
         let _ = writeln!(
             s,
             "v0.1 spans still not read nearly right: {}, of which {} lie in an unreadable \
@@ -388,6 +456,22 @@ impl Run {
             }
         }
 
+        let _ = writeln!(s, "\n## Slowest images\n");
+        let _ = writeln!(
+            s,
+            "| image | first pass ms | second pass ms | areas re-read | lines the model read in them | lines partly read again |"
+        );
+        let _ = writeln!(s, "|---|---|---|---|---|---|");
+        let mut slowest: Vec<&Timing> = self.timings.iter().collect();
+        slowest.sort_by(|a, b| (b.first_ms + b.second_ms).total_cmp(&(a.first_ms + a.second_ms)));
+        for t in slowest.into_iter().take(SLOWEST) {
+            let _ = writeln!(
+                s,
+                "| {} | {:.0} | {:.0} | {} | {} | {} |",
+                t.image, t.first_ms, t.second_ms, t.areas, t.model_lines, t.code_lines
+            );
+        }
+
         let _ = writeln!(s, "\n## Not read exactly after both passes\n");
         let _ = writeln!(
             s,
@@ -409,7 +493,12 @@ impl Run {
         }
 
         let _ = writeln!(s, "\n## Second pass, per image\n");
-        let _ = writeln!(s, "Areas as x,y,width,height in pixels.\n");
+        let _ = writeln!(
+            s,
+            "Areas as x,y,width,height in pixels. Text read by Windows OCR in a re-read area \
+             starts with `+`, by the line model with `*`, and a first-pass line the line model \
+             read parts of again with `~`.\n"
+        );
         let _ = writeln!(
             s,
             "| image | areas re-read | text found | still unreadable |"

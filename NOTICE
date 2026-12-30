@@ -3,3 +3,9 @@ Copyright 2026 Mian M. Jahanzaib
 
 This product includes software developed by Mian M. Jahanzaib
 (https://github.com/Mian-M-Jahanzaib/snipscrub).
+
+This product includes the en_PP-OCRv5_mobile_rec text-line recognition
+model, developed by the PaddleOCR team (PaddlePaddle) and licensed under the
+Apache License, Version 2.0. Its files are redistributed unmodified from
+https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx
+(crates/core/models/en_PP-OCRv5_mobile_rec).

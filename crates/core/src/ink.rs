@@ -48,6 +48,10 @@ const MIN_STROKE_COLUMNS: f32 = 0.25;
 const MIN_STROKE_ROWS: usize = 4;
 const MIN_STROKE_ROW_SHARE: f32 = 0.6;
 
+/// A pixel is ink when its brightness differs from the area's most common
+/// brightness (the background) by more than this.
+const INK_CONTRAST: u8 = 40;
+
 /// The pixel differs from its right-hand neighbor: the side of a vertical stroke.
 const ACROSS: u8 = 1;
 /// The pixel differs from the one below it: the top or bottom of a stroke.
@@ -56,6 +60,40 @@ const DOWN: u8 = 2;
 /// A pixel's brightness, 0 (black) to 255 (white).
 pub(crate) fn luma(p: &Rgba<u8>) -> u8 {
     ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8
+}
+
+/// The tight box around the ink in `area`: pixels that stand out from the
+/// area's most common brightness. `None` if nothing does.
+pub(crate) fn ink_box(image: &RgbaImage, area: &Rect) -> Option<Rect> {
+    let (width, height) = image.dimensions();
+    let (x0, y0, x1, y1) = area.pixel_bounds(width, height);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut histogram = [0u32; 256];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            histogram[luma(image.get_pixel(x, y)) as usize] += 1;
+        }
+    }
+    let background = (0..256).max_by_key(|&l| histogram[l]).unwrap_or(0) as u8;
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if luma(image.get_pixel(x, y)).abs_diff(background) > INK_CONTRAST {
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    (left <= right).then(|| Rect {
+        x: left as f32,
+        y: top as f32,
+        width: (right + 1 - left) as f32,
+        height: (bottom + 1 - top) as f32,
+    })
 }
 
 /// Where the ink is in one image.
@@ -295,6 +333,34 @@ fn flood(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ink_box_fits_the_text_and_ignores_empty_areas() {
+        let mut image = RgbaImage::from_pixel(50, 20, Rgba([30, 30, 30, 255]));
+        for x in 10..20 {
+            for y in 5..9 {
+                image.put_pixel(x, y, Rgba([220, 220, 220, 255]));
+            }
+        }
+        let all = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 50.0,
+            height: 20.0,
+        };
+        let found = ink_box(&image, &all).expect("ink");
+        assert_eq!(
+            (found.x, found.y, found.width, found.height),
+            (10.0, 5.0, 10.0, 4.0)
+        );
+        let empty = Rect {
+            x: 30.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        };
+        assert_eq!(ink_box(&image, &empty), None);
+    }
 
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const BLACK: Rgba<u8> = Rgba([0, 0, 0, 255]);

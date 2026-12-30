@@ -5,6 +5,8 @@
 
 pub mod ink;
 #[cfg(windows)]
+pub mod model;
+#[cfg(windows)]
 pub mod read;
 
 /// A rectangle in image pixels, measured from the top-left corner.
@@ -73,13 +75,18 @@ pub struct Word {
     pub rect: Rect,
 }
 
-/// Which reading pass found a line.
+/// Which reading pass found a line, and with what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pass {
-    /// The whole image, read once.
+    /// Windows OCR: the whole image, read once.
     First,
-    /// An area the first pass skipped, cropped out and read again.
+    /// Windows OCR: an area the first pass skipped, cropped out and enlarged.
     Second,
+    /// The line model: an area the first pass skipped.
+    Model,
+    /// A first-pass line where the line model read again the parts that may
+    /// hold secrets, and its readings replaced what Windows OCR made of them.
+    CodeLine,
 }
 
 /// One line of text, as the OCR engine grouped it.
@@ -100,7 +107,8 @@ impl Line {
 /// Everything the read step found in one image.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
-    /// Lines from both passes, first-pass lines first. Boxes are in image pixels.
+    /// Lines from both passes, first-pass lines (some read again as code)
+    /// first. Boxes are in image pixels.
     pub lines: Vec<Line>,
     /// Areas the first pass skipped, which the second pass read again.
     pub reread: Vec<Rect>,

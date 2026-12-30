@@ -8,11 +8,14 @@ const LABEL: Rgba<u8> = Rgba([200, 0, 200, 255]);
 const FIRST_PASS: Rgba<u8> = Rgba([0, 170, 0, 255]);
 const REREAD: Rgba<u8> = Rgba([255, 140, 0, 255]);
 const SECOND_PASS: Rgba<u8> = Rgba([0, 90, 255, 255]);
+const MODEL: Rgba<u8> = Rgba([0, 190, 210, 255]);
+const CODE_LINE: Rgba<u8> = Rgba([150, 90, 0, 255]);
 const UNREADABLE: Rgba<u8> = Rgba([230, 0, 0, 255]);
 
 /// The colors, for the report.
 pub const LEGEND: &str = "magenta: labeled span, green: first-pass word, orange: area re-read, \
-                          blue: second-pass word, red: still unreadable";
+                          blue: second-pass word, cyan: word the line model read in a re-read area, \
+                          brown: word the line model read again on a first-pass line, red: still unreadable";
 
 pub fn draw(image: &RgbaImage, reading: &Reading, labels: &[Rect]) -> RgbaImage {
     let mut out = image.clone();
@@ -23,6 +26,8 @@ pub fn draw(image: &RgbaImage, reading: &Reading, labels: &[Rect]) -> RgbaImage 
         let color = match line.pass {
             Pass::First => FIRST_PASS,
             Pass::Second => SECOND_PASS,
+            Pass::Model => MODEL,
+            Pass::CodeLine => CODE_LINE,
         };
         for word in &line.words {
             outline(&mut out, &word.rect, color, 1);

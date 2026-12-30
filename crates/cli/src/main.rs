@@ -17,8 +17,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print the text SnipScrub reads in an image, one line per row of text.
-    /// Lines found by the second pass start with "+"; text that couldn't be
-    /// read at all is listed at the end, starting with "?"
+    /// Lines the second pass found start with "+" (Windows OCR) or "*" (the
+    /// line model); first-pass lines the line model read parts of again start
+    /// with "~".
+    /// Text that couldn't be read at all is listed at the end, starting with "?"
     Ocr {
         /// PNG or JPEG file to read
         image: PathBuf,
@@ -31,6 +33,9 @@ enum Command {
         /// Read only this part of the image, given as x,y,width,height in pixels
         #[arg(long, value_parser = parse_crop)]
         crop: Option<Crop>,
+        /// Read with Windows OCR alone, without the line model, to compare
+        #[arg(long)]
+        no_model: bool,
     },
 }
 
@@ -66,12 +71,19 @@ fn main() -> Result<()> {
             scale,
             boxes,
             crop,
-        } => ocr(&image, scale, boxes, crop),
+            no_model,
+        } => ocr(&image, scale, boxes, crop, !no_model),
     }
 }
 
 #[cfg(windows)]
-fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> Result<()> {
+fn ocr(
+    path: &std::path::Path,
+    scale: f32,
+    boxes: bool,
+    crop: Option<Crop>,
+    model: bool,
+) -> Result<()> {
     use snipscrub_core::read::Reader;
     use snipscrub_core::{Pass, Rect};
     use std::time::Instant;
@@ -95,7 +107,13 @@ fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> R
         let height = c.height.min(h - c.y);
         image = image::imageops::crop_imm(&image, c.x, c.y, width, height).to_image();
     }
-    let reader = Reader::new()?;
+    let loading = Instant::now();
+    let reader = if model {
+        Reader::new()?
+    } else {
+        Reader::windows_only()?
+    };
+    let load_ms = loading.elapsed().as_millis();
     let started = Instant::now();
     let first = reader.first_pass(&image, scale)?;
     let reading = reader.second_pass(&image, first)?;
@@ -105,6 +123,8 @@ fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> R
         let mark = match line.pass {
             Pass::First => "",
             Pass::Second => "+ ",
+            Pass::Model => "* ",
+            Pass::CodeLine => "~ ",
         };
         println!("{mark}{}", line.text());
         if boxes {
@@ -120,23 +140,33 @@ fn ocr(path: &std::path::Path, scale: f32, boxes: bool, crop: Option<Crop>) -> R
         );
     }
 
-    let second = reading
-        .lines
-        .iter()
-        .filter(|l| l.pass == Pass::Second)
-        .count();
+    let count = |pass| reading.lines.iter().filter(|l| l.pass == pass).count();
+    let found = count(Pass::Second) + count(Pass::Model);
     eprintln!(
-        "{} lines ({second} from re-reading {} skipped areas), {} unreadable, {} ms, language {}",
+        "{} lines ({found} from re-reading {} skipped areas, {} partly read again), \
+         {} unreadable, {} ms (reader ready in {load_ms} ms), language {}{}",
         reading.lines.len(),
         reading.reread.len(),
+        count(Pass::CodeLine),
         reading.unreadable.len(),
         elapsed.as_millis(),
-        reader.language()?
+        reader.language()?,
+        if reader.has_model() {
+            ", with the line model"
+        } else {
+            ", Windows OCR only"
+        },
     );
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn ocr(_path: &std::path::Path, _scale: f32, _boxes: bool, _crop: Option<Crop>) -> Result<()> {
+fn ocr(
+    _path: &std::path::Path,
+    _scale: f32,
+    _boxes: bool,
+    _crop: Option<Crop>,
+    _model: bool,
+) -> Result<()> {
     anyhow::bail!("reading text needs Windows for now")
 }

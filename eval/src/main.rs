@@ -47,6 +47,9 @@ enum Command {
         /// Also save every image with what was read drawn on it, in <out>/draw
         #[arg(long)]
         draw: bool,
+        /// Read with Windows OCR alone, without the line model, to compare
+        #[arg(long)]
+        no_model: bool,
     },
     /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
     Generate {
@@ -105,7 +108,8 @@ fn main() -> Result<()> {
             scale,
             out,
             draw,
-        } => run_ocr(&data, scale, &out, draw),
+            no_model,
+        } => run_ocr(&data, scale, &out, draw, !no_model),
         Command::Generate {
             out,
             count,
@@ -116,12 +120,12 @@ fn main() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_ocr(data: &Path, scale: f32, out: &Path, draw: bool) -> Result<()> {
-    ocr::run(data, scale, out, draw)
+fn run_ocr(data: &Path, scale: f32, out: &Path, draw: bool, model: bool) -> Result<()> {
+    ocr::run(data, scale, out, draw, model)
 }
 
 #[cfg(not(windows))]
-fn run_ocr(_data: &Path, _scale: f32, _out: &Path, _draw: bool) -> Result<()> {
+fn run_ocr(_data: &Path, _scale: f32, _out: &Path, _draw: bool, _model: bool) -> Result<()> {
     bail!("the OCR eval needs Windows for now")
 }
 

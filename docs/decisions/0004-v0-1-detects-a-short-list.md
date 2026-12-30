@@ -16,7 +16,7 @@ v0.1 detects only:
 - emails, phone numbers, card numbers (checked with the Luhn checksum), IP addresses
 - the user's own word list
 
-All of these use rules (patterns plus checksums). v0.1 ships no machine-learning model.
+All of these use rules (patterns plus checksums): no machine-learning model decides what is sensitive. (Reading the text does use one, since [0009](0009-line-model-for-code-text.md).)
 
 ## Consequences
 
