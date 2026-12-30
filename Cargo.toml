@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "eval"]
+members = ["crates/core", "crates/cli", "eval", "app/src-tauri"]
+# Plain `cargo build` leaves the app out: it needs `npm run tauri build` (app/CONTEXT.md).
+default-members = ["crates/core", "crates/cli", "eval"]
 
 [workspace.package]
 version = "0.0.1"
@@ -20,6 +22,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-build = "2.8.1"
 thiserror = "2.0.27"
 windows = { version = "0.101.0", features = [
     "Foundation",

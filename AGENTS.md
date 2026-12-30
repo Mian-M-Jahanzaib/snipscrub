@@ -8,6 +8,7 @@ A Windows tray app that hides secrets and personal info in screenshots before yo
 |---|---|
 | `crates/core/` | the redaction pipeline as a library: read, detect, burn, verify |
 | `crates/cli/` | the `snipscrub` command-line tool, a thin layer over core |
+| `app/` | the tray app, in Tauri: Rust in `app/src-tauri/`, its window's page in React |
 | `eval/` | accuracy checks against labeled screenshots |
 | `docs/plan.md` | milestones and what's next |
 | `docs/decisions/` | one numbered file per decision (a shelf) |
@@ -22,6 +23,7 @@ Every folder has a `CONTEXT.md`: what it reads, what it does, what it writes, ho
 | pick the next piece of work | [docs/plan.md](docs/plan.md) | you've taken the first open item |
 | change how text is read | [crates/core/CONTEXT.md](crates/core/CONTEXT.md) | its check passes |
 | change the command-line tool | [crates/cli/CONTEXT.md](crates/cli/CONTEXT.md) | its check passes |
+| change or run the tray app | [app/CONTEXT.md](app/CONTEXT.md) | its check passes |
 | measure accuracy | [eval/CONTEXT.md](eval/CONTEXT.md) | a report exists in `eval/output/` |
 | record a decision | [_templates/decision.md](_templates/decision.md) | the copy is in `docs/decisions/` and linked from the plan |
 
