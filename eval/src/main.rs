@@ -1,4 +1,5 @@
-//! Accuracy checks for SnipScrub against labeled screenshots.
+//! Accuracy checks for SnipScrub against labeled screenshots, and a maker
+//! of such screenshots.
 //!
 //! The data folder uses the ScreenLeak image-bench layout: a `*.jsonl` file
 //! with one record per screenshot (its labeled sensitive spans), and the
@@ -8,9 +9,12 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod draw;
+mod fake;
 mod fuzzy;
+mod generate;
 #[cfg(windows)]
 mod ocr;
+mod pages;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,12 +48,33 @@ enum Command {
         #[arg(long)]
         draw: bool,
     },
+    /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
+    Generate {
+        /// Folder to write labels.jsonl, images/ and pages/ into. Keep it out of Git.
+        #[arg(long, default_value = "eval/output/generated")]
+        out: PathBuf,
+        /// How many screenshots to make
+        #[arg(long, default_value_t = 200)]
+        count: usize,
+        /// The same seed makes the same pages
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// A Chromium-based browser to render with (Microsoft Edge by default)
+        #[arg(long)]
+        browser: Option<PathBuf>,
+    },
 }
 
 #[derive(Deserialize)]
 struct Record {
     id: String,
     image_path: String,
+    // What the screenshot shows, where the label file says; results are
+    // also split by these.
+    app: Option<String>,
+    theme: Option<String>,
+    device_scale_factor: Option<f32>,
+    font: Option<String>,
     #[serde(default)]
     spans: Vec<Span>,
 }
@@ -81,6 +106,12 @@ fn main() -> Result<()> {
             out,
             draw,
         } => run_ocr(&data, scale, &out, draw),
+        Command::Generate {
+            out,
+            count,
+            seed,
+            browser,
+        } => generate::run(&out, count, seed, browser),
     }
 }
 

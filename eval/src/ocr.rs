@@ -11,10 +11,13 @@ use anyhow::{Context, Result};
 use snipscrub_core::read::Reader;
 use snipscrub_core::{Line, Pass, Rect};
 
-use crate::{draw, fuzzy, image_path, load_records};
+use crate::{Record, draw, fuzzy, image_path, load_records, pages};
 
-/// Labels that v0.1 has to catch (see docs/decisions/0004).
-const V0_1_LABELS: &[&str] = &["private_email", "private_phone", "private_url", "secret"];
+/// ScreenLeak labels that v0.1 has to catch (see docs/decisions/0004). The
+/// generated screenshots use `pages::LABELS`.
+const SCREENLEAK_V0_1: &[&str] = &["private_email", "private_phone", "private_url", "secret"];
+/// Record fields that v0.1 results are also split by.
+const SPLITS: &[&str] = &["app", "theme", "scale", "font"];
 /// Similarity at or above this counts as "nearly read": a few wrong characters.
 const NEAR: f64 = 0.9;
 /// Similarity below this counts as "skipped": the text is mostly missing.
@@ -102,6 +105,25 @@ struct Run {
     v01_missed: usize,
     /// ...and how many of them lie in an unreadable area.
     v01_flagged: usize,
+    /// v0.1 scores after both passes, by (index into `SPLITS`, value).
+    splits: BTreeMap<(usize, String), Tally>,
+}
+
+fn in_v01(label: &str) -> bool {
+    SCREENLEAK_V0_1.contains(&label) || pages::LABELS.contains(&label)
+}
+
+/// The record's value for each of `SPLITS`.
+fn split_values(record: &Record) -> [String; 4] {
+    let known = |value: &Option<String>| value.clone().unwrap_or_else(|| "unknown".to_string());
+    [
+        known(&record.app),
+        known(&record.theme),
+        record
+            .device_scale_factor
+            .map_or_else(|| "unknown".to_string(), |s| format!("{s}x")),
+        known(&record.font),
+    ]
 }
 
 pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<()> {
@@ -148,7 +170,13 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
 
         let first_page = page_text(reading.lines.iter().filter(|l| l.pass == Pass::First));
         let both_page = page_text(reading.lines.iter());
-        for span in &record.spans {
+        let splits = split_values(record);
+        // Look-alikes matter to the detect step, not to reading.
+        for span in record
+            .spans
+            .iter()
+            .filter(|s| !s.label.starts_with(pages::DECOY))
+        {
             let expected = fuzzy::normalize(&span.text);
             let first = fuzzy::best_match(&expected, &first_page);
             let both = fuzzy::best_match(&expected, &both_page);
@@ -161,9 +189,17 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
             score.both.add(&both, expected.len());
 
             let both_similarity = both.similarity(expected.len());
-            if V0_1_LABELS.contains(&span.label.as_str()) && both_similarity < NEAR {
-                run.v01_missed += 1;
-                run.v01_flagged += usize::from(flagged);
+            if in_v01(&span.label) {
+                for (i, value) in splits.iter().enumerate() {
+                    run.splits
+                        .entry((i, value.clone()))
+                        .or_default()
+                        .add(&both, expected.len());
+                }
+                if both_similarity < NEAR {
+                    run.v01_missed += 1;
+                    run.v01_flagged += usize::from(flagged);
+                }
             }
             if both.distance > 0 {
                 run.misses.push(Miss {
@@ -186,7 +222,10 @@ pub fn run(data: &Path, scale: f32, out: &Path, save_drawings: bool) -> Result<(
     }
 
     fs::create_dir_all(out)?;
-    let report_path = out.join(format!("ocr-scale-{scale}.md"));
+    let dataset = data
+        .file_name()
+        .map_or_else(|| "data".into(), |name| name.to_string_lossy());
+    let report_path = out.join(format!("ocr-{dataset}-scale-{scale}.md"));
     fs::write(&report_path, run.report(scale, save_drawings))?;
     print!("{}", run.summary(scale));
     println!("\nFull report: {}", report_path.display());
@@ -243,8 +282,8 @@ impl Run {
         let _ = writeln!(s, "|---|---|---|---|---|---|---|");
         let mut v01 = LabelScore::default();
         for (label, score) in &self.scores {
-            let in_v01 = V0_1_LABELS.contains(&label.as_str());
-            if in_v01 {
+            let needed = in_v01(label);
+            if needed {
                 v01.first.merge(&score.first);
                 v01.both.merge(&score.both);
             }
@@ -252,7 +291,7 @@ impl Run {
             let _ = writeln!(
                 s,
                 "| {label} | {} | {} | {} | {} | {:.3} | {} |",
-                if in_v01 { "yes" } else { "later" },
+                if needed { "yes" } else { "later" },
                 t.spans,
                 percent(t.exact, t.spans),
                 percent(t.exact + t.near, t.spans),
@@ -323,6 +362,30 @@ impl Run {
         s.push_str(&self.summary(scale));
         if drew {
             let _ = writeln!(s, "\nDrawings in `draw/`. {}.", draw::LEGEND);
+        }
+
+        let _ = writeln!(s, "\n## v0.1 labels by kind of screenshot, both passes");
+        for (i, split) in SPLITS.iter().enumerate() {
+            let rows: Vec<_> = self.splits.iter().filter(|((j, _), _)| *j == i).collect();
+            if rows.iter().all(|((_, value), _)| value == "unknown") {
+                continue;
+            }
+            let _ = writeln!(
+                s,
+                "\n| {split} | spans | exact | exact or near | avg similarity | skipped |"
+            );
+            let _ = writeln!(s, "|---|---|---|---|---|---|");
+            for ((_, value), t) in rows {
+                let _ = writeln!(
+                    s,
+                    "| {value} | {} | {} | {} | {:.3} | {} |",
+                    t.spans,
+                    percent(t.exact, t.spans),
+                    percent(t.exact + t.near, t.spans),
+                    t.average(),
+                    t.skipped,
+                );
+            }
         }
 
         let _ = writeln!(s, "\n## Not read exactly after both passes\n");

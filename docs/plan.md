@@ -11,6 +11,8 @@ status: in progress
 - [x] Measure how much sensitive text the OCR reads correctly on the 30-image sample (`eval`)
 - [x] Decide whether Windows OCR is good enough or PaddleOCR is needed: [0008](decisions/0008-windows-ocr-with-second-pass.md)
 - [x] Second read pass: find text areas the first pass skipped, re-read them cropped at 2x ([0008](decisions/0008-windows-ocr-with-second-pass.md))
+- [x] Generated test set: 200 Windows-style screenshots (editors, terminals, mail, chat, browser pages, spreadsheets, Notepad) with fake data, light and dark themes, 1x to 2x scaling (`eval`, `generate`)
+- [ ] Code fonts: Windows OCR skips glued `KEY=value` text in Cascadia Mono and Lucida Console, the Windows Terminal and console fonts; enlarging and separating the text don't fix it
 - [ ] First rules: emails and a handful of known key formats, after look-alike cleanup (`—` to `-`, `Ø` to `0`)
 - [ ] A minimal Tauri tray app builds and runs
 - [ ] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
@@ -18,6 +20,8 @@ status: in progress
 Check: decision 0008 is accepted, and the first rules find most emails and keys in the sample.
 
 Last measured (2026-12-30, ScreenLeak sample, 1x, both passes): 98% of v0.1 labeled text read exactly or with a few wrong characters (75% exactly), average similarity 0.984; no labeled text skipped and no area flagged unreadable; median about 120 ms per image for both passes.
+
+Last measured (2026-12-31, generated set, seed 1, 1x, both passes): 79% of 1,760 v0.1 labeled spans read exactly or with a few wrong characters (58% exactly), average similarity 0.907, 112 skipped. Mail 98%, spreadsheets 96%, browser pages 83%, terminals 72%, editors 53%; UI fonts (Segoe UI, Calibri, Arial) 91-94%, code fonts 48-71%. Median 86 ms per image for both passes.
 
 ## M2 - Core library and command-line tool (weeks 3-6)
 
