@@ -18,6 +18,7 @@ mod engine;
 mod marks;
 mod names;
 mod only_copy;
+mod promise;
 mod review;
 mod save;
 mod settings;
@@ -123,5 +124,5 @@ fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watc
         });
     };
     let asks_first = move || asking.asks_first();
-    Ok(Watch::start(watch::LIMIT, asks_first, checker, tell)?)
+    Ok(Watch::start(watch::LIMITS, asks_first, checker, tell)?)
 }

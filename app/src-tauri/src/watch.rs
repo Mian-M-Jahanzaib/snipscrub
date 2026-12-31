@@ -19,21 +19,35 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG, PM_NOREMOVE,
-    PeekMessageW, PostMessageW, SetTimer, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER,
+    PeekMessageW, PostMessageW, RegisterClassW, SetTimer, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER,
+    WNDCLASSW,
 };
 use windows::core::{Result, w};
 
 use crate::clipboard::{Open, Picture, is_from};
 use crate::marks::{Choice, Found};
+use crate::promise::{self, Promise};
 
 /// How long the checker is kept after a picture, for the next one. It holds
 /// a lot of memory.
 const KEEP: Duration = Duration::from_secs(120);
 
-/// How long a check may take. The longest so far took 11 seconds, for a 4K
-/// screen full of private things. Nobody would know of one that never ends,
-/// and no other picture would be checked anymore.
-pub const LIMIT: Duration = Duration::from_secs(60);
+/// How long things may take.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// The longest check so far took 11 seconds, for a 4K screen full of
+    /// private things. Nobody would know of one that never ends, and no other
+    /// picture would be checked anymore.
+    pub check: Duration,
+    /// How long somebody who pastes waits for the end of a check. After five
+    /// seconds, Windows says that their program doesn't respond.
+    pub paste: Duration,
+}
+
+pub const LIMITS: Limits = Limits {
+    check: Duration::from_secs(60),
+    paste: Duration::from_secs(4),
+};
 
 /// Tells the hidden window that there are orders.
 const ORDERS: u32 = WM_APP;
@@ -43,12 +57,13 @@ const TOO_LONG: usize = 1;
 
 /// What a check says about a picture.
 pub enum Outcome {
-    /// There's something private in it, says a first look. More is to come.
-    Private,
+    /// There's something private in it, says a first look. More is to come,
+    /// and this gives it to whoever pastes until then.
+    Private(Arc<Promise>),
     /// There's nothing private in it.
     Fine,
     /// This one shows nothing private, with these things hidden.
-    Clean(Picture, Vec<Found>),
+    Clean(Arc<Picture>, Vec<Found>),
     /// Nobody knows, and why.
     Unsure(String),
 }
@@ -130,11 +145,12 @@ enum Order {
 impl Watch {
     /// Starts it. `checker` makes what checks a picture, which calls what it's
     /// given with that if a first look finds something private. A check that
-    /// takes longer than `limit` is given up. While `asks_first` says so, no
-    /// picture is swapped before the user has seen it. `tell` gets the news
-    /// and the picture's number. The last two mustn't keep the thread waiting.
+    /// takes longer than `limits` allow is given up. While `asks_first` says
+    /// so, no picture is swapped before the user has seen it. `tell` gets the
+    /// news and the picture's number. The last two mustn't keep the thread
+    /// waiting.
     pub fn start<C>(
-        limit: Duration,
+        limits: Limits,
         asks_first: impl Fn() -> bool + Send + 'static,
         checker: impl Fn() -> C + Clone + Send + 'static,
         tell: impl Fn(u64, News) + Send + 'static,
@@ -156,7 +172,7 @@ impl Watch {
                     let (to_check, pictures) = mpsc::channel();
                     let (watch, checker) = (watch.clone(), checker.clone());
                     thread::spawn(move || {
-                        check_all(&pictures, checker, |number, outcome| {
+                        check_all(&pictures, checker, limits.paste, |number, outcome| {
                             watch.order(Order::Settle(number, outcome));
                         });
                     });
@@ -166,7 +182,7 @@ impl Watch {
                     window,
                     to_check: new_checks(),
                     new_checks: Box::new(new_checks),
-                    limit,
+                    limit: limits.check,
                     asks_first: Box::new(asks_first),
                     tell: Box::new(tell),
                     is_over: true,
@@ -216,13 +232,21 @@ impl Watch {
     }
 }
 
-/// A window nobody sees. It hears about every change of the clipboard.
+/// A window nobody sees. It hears about every change of the clipboard, and is
+/// asked for what it has promised.
 pub fn hidden_window() -> Result<HWND> {
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(promise::answer),
+        lpszClassName: w!("SnipScrub clipboard"),
+        ..Default::default()
+    };
     unsafe {
+        // If this fails, it's there already, or the next call says why not.
+        RegisterClassW(&class);
         let window = CreateWindowExW(
             Default::default(),
-            w!("STATIC"),
-            w!("SnipScrub clipboard"),
+            class.lpszClassName,
+            class.lpszClassName,
             Default::default(),
             0,
             0,
@@ -300,7 +324,7 @@ impl Swapper {
         // Whoever asked may have gone by now.
         match order {
             Order::Settle(number, outcome) => {
-                if !matches!(outcome, Outcome::Private) {
+                if !matches!(outcome, Outcome::Private(_)) {
                     self.get_through(number);
                 }
                 self.settle(number, outcome);
@@ -392,7 +416,12 @@ impl Swapper {
         // What's off the clipboard already can't wait for the user.
         let stays = !copied.gone && (self.asks_first)();
         let (news, found) = match outcome {
-            Outcome::Private => (None, None),
+            Outcome::Private(promise) => {
+                if !stays {
+                    let _ = promise.make(&open, &copied.original);
+                }
+                (None, None)
+            }
             Outcome::Fine => {
                 if copied.gone {
                     let _ = open.put(&copied.original);
@@ -414,7 +443,7 @@ impl Swapper {
             Outcome::Unsure(why) if stays => (Some(News::Unsure(why.clone())), Some(Err(why))),
             Outcome::Unsure(why) => (Some(News::TakenOff(why.clone())), Some(Err(why))),
         };
-        if !stays && !matches!(news, Some(News::Hidden(_))) {
+        if matches!(news, Some(News::TakenOff(_))) {
             let _ = open.clear();
         }
         drop(open);
@@ -523,10 +552,12 @@ impl Swapper {
     }
 }
 
-/// Checks pictures as they come in, until no more can.
+/// Checks pictures as they come in, until no more can. Whoever pastes one
+/// meanwhile waits for `patience` at most.
 fn check_all<C>(
     pictures: &Receiver<(u64, Arc<Picture>)>,
     checker: impl Fn() -> C,
+    patience: Duration,
     done: impl Fn(u64, Outcome),
 ) where
     C: FnMut(&Picture, &dyn Fn()) -> Outcome,
@@ -549,8 +580,9 @@ fn check_all<C>(
         };
         // If more were copied meanwhile, only the last is still there.
         let (number, picture) = pictures.try_iter().last().unwrap_or(next);
+        let promise = Arc::new(Promise::new(patience));
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-            let private = || done(number, Outcome::Private);
+            let private = || done(number, Outcome::Private(Arc::clone(&promise)));
             check.get_or_insert_with(&checker)(&picture, &private)
         }));
         let outcome = outcome.unwrap_or_else(|_| Outcome::Unsure("the check broke off".into()));
@@ -558,6 +590,13 @@ fn check_all<C>(
             // What's wrong with it may stay wrong.
             check = None;
         }
+        // Somebody may be waiting to paste it, and the watch with them, so this
+        // can't be left to the watch.
+        promise.keep(match &outcome {
+            Outcome::Clean(clean, _) => Some(Arc::clone(clean)),
+            Outcome::Fine => Some(picture),
+            _ => None,
+        });
         done(number, outcome);
     }
 }
@@ -566,18 +605,20 @@ fn check_all<C>(
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread::JoinHandle;
     use std::time::Instant;
 
     use image::{Rgba, RgbaImage};
     use windows::Win32::Graphics::Gdi::CreateBitmap;
     use windows::Win32::System::DataExchange::{
-        CountClipboardFormats, GetClipboardSequenceNumber, SetClipboardData,
+        CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+        SetClipboardData,
     };
     use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 
     use super::*;
     use crate::apart::apart;
-    use crate::clipboard::office_shapes;
+    use crate::clipboard::{not_for_history, office_shapes};
     use crate::marks::Area;
 
     const CF_BITMAP: u32 = 2;
@@ -595,6 +636,8 @@ mod tests {
     const EARLY: u8 = 60;
     /// The same, but in the end it's nothing.
     const FALSE_ALARM: u8 = 70;
+    /// The same, but in the end nobody knows.
+    const LOST: u8 = 80;
 
     /// A watch, and another program that copies things. Both have a clipboard
     /// that's theirs alone.
@@ -616,10 +659,10 @@ mod tests {
 
         /// One that finds this on the clipboard when it starts.
         fn with(there: &Picture) -> Self {
-            Self::start(there, LIMIT)
+            Self::start(there, LIMITS)
         }
 
-        fn start(there: &Picture, limit: Duration) -> Self {
+        fn start(there: &Picture, limits: Limits) -> Self {
             // Any window will do for the other program.
             let window = hidden_window().expect("a window");
             Open::by(window).put(there).expect("a copy");
@@ -632,7 +675,7 @@ mod tests {
                 move |picture: &Picture, private: &dyn Fn()| {
                     count.fetch_add(1, Ordering::SeqCst);
                     let first = picture.image().expect("pixels").get_pixel(0, 0)[0];
-                    if first == EARLY || first == FALSE_ALARM {
+                    if [EARLY, FALSE_ALARM, LOST].contains(&first) {
                         private();
                     }
                     if first >= SLOW {
@@ -640,9 +683,9 @@ mod tests {
                     }
                     match first {
                         FINE | FALSE_ALARM => Outcome::Fine,
-                        UNSURE => Outcome::Unsure("no idea".into()),
+                        UNSURE | LOST => Outcome::Unsure("no idea".into()),
                         BREAKS => panic!("this is meant to happen"),
-                        _ => Outcome::Clean(picture_of(first + 1), vec![found(); 3]),
+                        _ => Outcome::Clean(picture_of(first + 1).into(), vec![found(); 3]),
                     }
                 }
             };
@@ -650,7 +693,7 @@ mod tests {
             let asks_first = Arc::new(AtomicBool::new(false));
             let asks = Arc::clone(&asks_first);
             let asks = move || asks.load(Ordering::SeqCst);
-            let watch = Watch::start(limit, asks, checker, tell).expect("a watch");
+            let watch = Watch::start(limits, asks, checker, tell).expect("a watch");
             Self {
                 window,
                 watch,
@@ -671,6 +714,18 @@ mod tests {
 
         fn on_clipboard(&self) -> Option<Picture> {
             Open::by(self.window).picture()
+        }
+
+        /// Waits until the watch has taken off what this program copied.
+        fn is_taken_off(&self) {
+            let watch = HWND(self.watch.window as *mut _);
+            self.wait(|| is_from(watch).then_some(()));
+        }
+
+        /// What a third program gets that has begun to paste.
+        fn pasted(&self, paste: JoinHandle<Option<Picture>>) -> Option<Picture> {
+            self.wait(|| paste.is_finished().then_some(()));
+            paste.join().expect("a paste")
         }
 
         /// Waits until `get` has something, and answers Windows meanwhile, as
@@ -720,6 +775,11 @@ mod tests {
             assert_eq!(self.checks.load(Ordering::SeqCst), count);
             assert_eq!(self.news.try_recv().ok(), None);
         }
+    }
+
+    /// Pastes in a third program. That may have to wait.
+    fn paste() -> JoinHandle<Option<Picture>> {
+        thread::spawn(|| Open::by(hidden_window().expect("a window")).picture())
     }
 
     fn text() -> Picture {
@@ -793,31 +853,89 @@ mod tests {
     fn the_original_goes_as_soon_as_something_private_is_found() {
         apart(|| {
             let test = Test::new();
-            let is_empty = || (unsafe { CountClipboardFormats() } == 0).then_some(());
+            let is_kept_out = || unsafe { IsClipboardFormatAvailable(not_for_history()) }.is_ok();
             test.copy(&picture_of(EARLY));
-            test.wait(is_empty);
+            test.is_taken_off();
             test.ends_with(1);
+            assert!(is_kept_out());
             test.go.send(()).expect("go");
             assert_eq!(test.next_news(), News::Hidden(3));
+            assert!(!is_kept_out());
             assert!(test.on_clipboard() == Some(picture_of(EARLY + 1)));
 
             test.copy(&picture_of(FALSE_ALARM));
             assert_eq!(test.next_news(), News::Over);
-            test.wait(is_empty);
+            test.is_taken_off();
             test.go.send(()).expect("go");
             assert_eq!(test.next_news(), News::Fine);
             test.ends_with(2);
+            assert!(!is_kept_out());
             assert!(test.on_clipboard() == Some(picture_of(FALSE_ALARM)));
 
-            // What's copied while there's nothing there
+            // What's copied before the check is over
             test.copy(&picture_of(EARLY));
-            test.wait(is_empty);
+            test.is_taken_off();
             test.copy_text();
             let copy = unsafe { GetClipboardSequenceNumber() };
             test.go.send(()).expect("go");
             assert_eq!(test.next_news(), News::Over);
             test.ends_with(3);
             assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
+        });
+    }
+
+    #[test]
+    fn a_paste_waits_for_the_end_of_the_check() {
+        apart(|| {
+            let test = Test::new();
+            let clean = |color| (picture_of(color + 1), News::Hidden(3));
+            let original = |color| (picture_of(color), News::Fine);
+            for (color, (picture, news)) in
+                [(EARLY, clean(EARLY)), (FALSE_ALARM, original(FALSE_ALARM))]
+            {
+                test.copy(&picture_of(color));
+                test.is_taken_off();
+                let paste = paste();
+                test.pause();
+                assert!(!paste.is_finished());
+                test.go.send(()).expect("go");
+                assert!(test.pasted(paste).as_ref() == Some(&picture));
+                assert_eq!(test.next_news(), news);
+                assert!(test.on_clipboard() == Some(picture));
+                test.copy_text();
+                assert_eq!(test.next_news(), News::Over);
+            }
+
+            test.copy(&picture_of(LOST));
+            test.is_taken_off();
+            let paste = paste();
+            test.go.send(()).expect("go");
+            assert!(test.pasted(paste).is_none());
+            assert_eq!(test.next_news(), News::TakenOff("no idea".into()));
+            assert_eq!(unsafe { CountClipboardFormats() }, 0);
+        });
+    }
+
+    #[test]
+    fn a_paste_does_not_wait_forever() {
+        apart(|| {
+            let limit = Duration::from_millis(500);
+            let limits = Limits {
+                paste: limit,
+                ..LIMITS
+            };
+            let test = Test::start(&Picture::raw(Vec::new()), limits);
+            test.copy(&picture_of(EARLY));
+            test.is_taken_off();
+            let start = Instant::now();
+            assert!(test.pasted(paste()).is_none());
+            let waited = start.elapsed();
+            assert!(waited >= limit);
+            assert!(waited < 2 * limit, "it waited for each format");
+            // The next one gets it.
+            test.go.send(()).expect("go");
+            assert!(test.pasted(paste()) == Some(picture_of(EARLY + 1)));
+            assert_eq!(test.next_news(), News::Hidden(3));
         });
     }
 
@@ -896,8 +1014,11 @@ mod tests {
     #[test]
     fn a_check_that_never_ends_is_given_up() {
         apart(|| {
-            let limit = Duration::from_millis(300);
-            let test = Test::start(&Picture::raw(Vec::new()), limit);
+            let limits = Limits {
+                check: Duration::from_millis(300),
+                ..LIMITS
+            };
+            let test = Test::start(&Picture::raw(Vec::new()), limits);
             let took_too_long = News::TakenOff("it took too long".into());
             test.copy(&picture_of(SLOW));
             assert_eq!(test.next_news(), took_too_long);
@@ -927,7 +1048,11 @@ mod tests {
     fn copying_more_does_not_put_off_the_end_of_a_check() {
         apart(|| {
             let limit = Duration::from_millis(300);
-            let test = Test::start(&Picture::raw(Vec::new()), limit);
+            let limits = Limits {
+                check: limit,
+                ..LIMITS
+            };
+            let test = Test::start(&Picture::raw(Vec::new()), limits);
             // Something else is there by the time it's given up.
             test.copy(&picture_of(SLOW));
             test.begins(1);

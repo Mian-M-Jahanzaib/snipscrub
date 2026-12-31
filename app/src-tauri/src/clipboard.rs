@@ -41,6 +41,12 @@ pub fn office_shapes() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("Art::GVML ClipFormat")) }
 }
 
+/// The number of the format that keeps things out of Windows' clipboard
+/// history. Other programs that collect what's copied know it too.
+pub fn not_for_history() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) }
+}
+
 /// A picture as it is on the clipboard: the data of each format it's there
 /// in, with the format's number. That's a PNG file, a bitmap, or both.
 #[derive(PartialEq)]
@@ -78,6 +84,16 @@ impl Picture {
             image.pixels_mut().for_each(|pixel| pixel[3] = 255);
         }
         Ok(image)
+    }
+
+    /// Hands over what was promised in this format. Only a window that Windows
+    /// asks for it may do that.
+    pub fn hand_over(&self, format: u32) -> Result<()> {
+        let mut parts = self.0.iter();
+        match parts.find(|(it, _)| *it == format) {
+            Some((_, data)) => set(format, data),
+            None => Ok(()),
+        }
     }
 }
 
@@ -144,11 +160,21 @@ impl Open {
     pub fn put(&self, picture: &Picture) -> Result<()> {
         self.clear()?;
         for (format, data) in &picture.0 {
-            let memory = memory(data)?;
-            // From here on the memory is the clipboard's, unless this fails.
-            if let Err(error) = unsafe { SetClipboardData(*format, Some(HANDLE(memory.0))) } {
-                let _ = unsafe { GlobalFree(Some(memory)) };
-                return Err(error);
+            set(*format, data)?;
+        }
+        Ok(())
+    }
+
+    /// Promises a picture in the formats of `like`. Windows asks the window
+    /// for it when somebody pastes it. The clipboard history would ask at
+    /// once, and as long as one program waits, no other can paste.
+    pub fn promise(&self, like: &Picture) -> Result<()> {
+        set(not_for_history(), &[0])?;
+        for (format, _) in &like.0 {
+            unsafe {
+                // What this returns looks the same whether it has failed or not.
+                let _ = SetClipboardData(*format, None);
+                IsClipboardFormatAvailable(*format)?;
             }
         }
         Ok(())
@@ -180,6 +206,17 @@ fn read(format: u32) -> Option<Vec<u8>> {
         let _ = GlobalUnlock(memory);
         Some(data)
     }
+}
+
+/// Puts `data` on the clipboard in `format`.
+fn set(format: u32, data: &[u8]) -> Result<()> {
+    let memory = memory(data)?;
+    // From here on the memory is the clipboard's, unless this fails.
+    let set = unsafe { SetClipboardData(format, Some(HANDLE(memory.0))) };
+    if set.is_err() {
+        let _ = unsafe { GlobalFree(Some(memory)) };
+    }
+    set.map(|_| ())
 }
 
 /// A copy of `data` in the kind of memory the clipboard takes.

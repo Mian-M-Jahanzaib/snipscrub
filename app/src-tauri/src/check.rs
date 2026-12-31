@@ -52,7 +52,8 @@ fn check(
         boxes: boxes(&[*rect]),
     });
     let found = in_reading_order(findings.chain(unreadable).collect());
-    Ok(Outcome::Clean(Picture::of(&cleaned.image)?, found))
+    let clean = Picture::of(&cleaned.image)?;
+    Ok(Outcome::Clean(clean.into(), found))
 }
 
 /// Row by row, and each row from left to right.
@@ -89,7 +90,7 @@ mod tests {
     use super::*;
     use crate::apart::apart;
     use crate::clipboard::Open;
-    use crate::watch::{LIMIT, Last, News, Watch, hidden_window};
+    use crate::watch::{LIMITS, Last, News, Watch, hidden_window};
 
     /// All of it, from the copied screenshot to the clean one. Needs ONNX
     /// Runtime: run with `cargo test -p snipscrub-app -- --ignored` and
@@ -101,7 +102,7 @@ mod tests {
             let (tell, news) = mpsc::channel();
             let tell = move |_, news| tell.send(news).expect("somebody listens");
             let checker = || checker(|| WordList::new(["falcon"]));
-            let watch = Watch::start(LIMIT, || false, checker, tell).expect("a watch");
+            let watch = Watch::start(LIMITS, || false, checker, tell).expect("a watch");
             let screenshot = screenshot(&["Deploy Falcon at 5 pm", "password: hunter2-prod"]);
             let picture = Picture::of(&screenshot).expect("a picture");
             // The window that copied it is gone afterwards, as this thread

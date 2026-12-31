@@ -71,7 +71,7 @@ status: in progress
 - [x] Only one copy of the app runs at a time: starting it again opens the window of the first
 - [x] Settings: "Ask me first" mode, the personal word list ([0023](decisions/0023-settings-are-a-file-on-this-pc.md))
 - [x] Warning about original copies ([0006](decisions/0006-warn-about-original-copies.md), [0024](decisions/0024-the-window-says-where-else-the-original-is.md))
-- [ ] Experiment: delayed clipboard rendering, so a fast paste waits for the redacted image
+- [x] Experiment: delayed clipboard rendering, so a fast paste waits for the redacted image. It works, so the app does that ([0025](decisions/0025-a-quick-paste-waits-for-the-clean-picture.md))
 
 Check: a screenshot taken with Win+Shift+S and pasted within one second arrives redacted.
 
