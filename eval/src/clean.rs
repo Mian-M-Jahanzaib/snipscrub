@@ -17,7 +17,7 @@ use snipscrub_core::detect::WordList;
 use snipscrub_core::read::Reader;
 
 use crate::detect::{RULED, cell, percent};
-use crate::{Record, image_path, load_records, pages, saved};
+use crate::{Record, Span, image_path, load_records, pages, saved};
 
 /// A pixel belongs to the text when its brightness differs from the
 /// background's by more than this, out of 255.
@@ -42,11 +42,23 @@ struct Seen {
     left: f32,
 }
 
+impl Seen {
+    fn new(record: &Record, span: &Span, left: f32) -> Self {
+        Seen {
+            image: record.id.clone(),
+            label: span.label.clone(),
+            text: span.text.clone(),
+            left,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Score {
     labels: BTreeMap<String, LabelScore>,
     look_alikes: usize,
-    look_alikes_hidden: usize,
+    /// Those that were hidden for nothing.
+    hidden: Vec<Seen>,
     /// Values that show, or partly do, the most visible first.
     seen: Vec<Seen>,
     failed: Vec<String>,
@@ -108,7 +120,9 @@ impl Score {
             };
             if span.label.starts_with(pages::DECOY) {
                 self.look_alikes += 1;
-                self.look_alikes_hidden += usize::from(left <= HIDDEN);
+                if left <= HIDDEN {
+                    self.hidden.push(Seen::new(record, span, left));
+                }
                 continue;
             }
             if !RULED.contains(&span.label.as_str()) {
@@ -125,12 +139,7 @@ impl Score {
             } else {
                 score.partly += 1;
             }
-            self.seen.push(Seen {
-                image: record.id.clone(),
-                label: span.label.clone(),
-                text: span.text.clone(),
-                left,
-            });
+            self.seen.push(Seen::new(record, span, left));
         }
     }
 
@@ -161,7 +170,8 @@ impl Score {
             let _ = writeln!(
                 s,
                 "Look-alikes hidden for nothing: {} of {}.",
-                self.look_alikes_hidden, self.look_alikes
+                self.hidden.len(),
+                self.look_alikes
             );
         }
         let mut ms = self.ms.clone();
@@ -197,6 +207,14 @@ impl Score {
                 cell(&v.text),
                 v.left * 100.0
             );
+        }
+        let _ = writeln!(
+            s,
+            "\n## Look-alikes hidden ({})\n\n| image | label | value |\n|---|---|---|",
+            self.hidden.len()
+        );
+        for v in &self.hidden {
+            let _ = writeln!(s, "| {} | {} | {} |", v.image, v.label, cell(&v.text));
         }
         s
     }
