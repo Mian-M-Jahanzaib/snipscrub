@@ -73,7 +73,7 @@ button:disabled {
 }
 
 .hint {
-  margin-top: 14px;
+  margin: 14px 0;
   color: var(--quiet);
   font-size: 13px;
 }
@@ -177,8 +177,13 @@ aside footer p {
 
 aside footer div {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr auto;
   gap: 8px;
+}
+
+button.icon {
+  padding: 6px 9px;
+  font: 14px "Segoe Fluent Icons", "Segoe MDL2 Assets";
 }
 
 button.main {
@@ -197,6 +202,82 @@ button.link {
   color: var(--accent);
   background: none;
   text-decoration: underline;
+}
+
+/* Settings */
+
+dialog {
+  width: min(480px, 100vw - 40px);
+  max-height: calc(100vh - 40px);
+  padding: 20px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: inherit;
+  background: var(--panel);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+fieldset {
+  margin: 14px 0 18px;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+fieldset label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  align-items: center;
+  padding: 5px 0;
+}
+
+dialog small {
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+fieldset small {
+  grid-column: 2;
+}
+
+input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.words {
+  display: grid;
+  gap: 4px;
+}
+
+textarea {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid light-dark(#b4b8c0, #4b4e56);
+  border-radius: 6px;
+  color: inherit;
+  background: light-dark(#fff, #17181b);
+  font: inherit;
+  resize: vertical;
+  user-select: text;
+}
+
+dialog footer {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
 }
 
 /* The picture */

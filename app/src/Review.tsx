@@ -17,6 +17,7 @@ interface Props {
   onNewer: () => void;
   /** Whether there's something the user hasn't copied or saved yet. */
   onChanged: (changed: boolean) => void;
+  onSettings: () => void;
 }
 
 /** What the last button did. */
@@ -40,8 +41,9 @@ function choose({ now, before }: Choices, next: Choice | "undo"): Choices {
 const OWN = "Your box";
 
 /** A picture with what's hidden in it, for the user to change. */
-export default function Review({ picture, newer, onNewer, onChanged }: Props) {
-  const { found, number, trouble } = picture;
+export default function Review(props: Props) {
+  const { picture, newer, onNewer, onChanged, onSettings } = props;
+  const { found, number } = picture;
   const [{ now: choice }, setChoice] = useReducer(choose, {
     now: picture.hidden,
     before: [],
@@ -117,7 +119,8 @@ export default function Review({ picture, newer, onNewer, onChanged }: Props) {
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
       const key = event.ctrlKey && !event.altKey && keys.current[event.key.toLowerCase()];
-      if (!key) return;
+      // In a dialog, they're for the text that's typed there.
+      if (!key || document.querySelector("dialog")) return;
       event.preventDefault();
       key();
     };
@@ -152,8 +155,8 @@ export default function Review({ picture, newer, onNewer, onChanged }: Props) {
           </button>
         )}
         <header>
-          <h1>{title(count, found.length, trouble)}</h1>
-          <p>{hint(count, found.length, trouble)}</p>
+          <h1>{title(count, picture)}</h1>
+          <p>{hint(count, picture)}</p>
         </header>
         <ul>
           {kinds.length > 1 && (
@@ -202,6 +205,10 @@ export default function Review({ picture, newer, onNewer, onChanged }: Props) {
             <button title="Ctrl+S" disabled={busy || count === 0} onClick={save}>
               Save
             </button>
+            <button className="icon" title="Settings" aria-label="Settings" onClick={onSettings}>
+              {/* A gear, in the font Windows has for icons */}
+              {"\ue713"}
+            </button>
           </div>
         </footer>
       </aside>
@@ -209,19 +216,27 @@ export default function Review({ picture, newer, onNewer, onChanged }: Props) {
   );
 }
 
-function title(hidden: number, found: number, trouble: string | null): string {
-  if (hidden === 1) return "1 thing is hidden";
-  if (hidden > 1) return `${hidden} things are hidden`;
+function title(hidden: number, { found, trouble, stays }: Picture): string {
+  const things = hidden === 1 ? "1 thing" : `${hidden} things`;
+  if (hidden > 0 && stays) return `Hide ${things}?`;
+  if (hidden > 0) return `${things} ${hidden === 1 ? "is" : "are"} hidden`;
   if (trouble) return "Couldn't check this picture";
-  return found > 0 ? "Nothing is hidden" : "Nothing private found";
+  return found.length > 0 ? "Nothing is hidden" : "Nothing private found";
 }
 
-function hint(hidden: number, found: number, trouble: string | null): string {
-  if (trouble) {
-    return `${sentence(trouble)} That's why it was taken off the clipboard. Drag over the picture to hide what's private, then copy it.`;
+function hint(hidden: number, { found, trouble, stays }: Picture): string {
+  if (hidden > 0 && stays) {
+    const those = hidden === 1 ? "it" : "them";
+    return `The one on the clipboard still shows ${those}. Copy puts this one there instead.`;
   }
   if (hidden > 0) return "Click on a box to show or hide it. Drag over the picture to hide more.";
-  if (found > 0) return "Click on a box to hide it. Drag over the picture to hide more.";
+  if (trouble) {
+    const place = stays
+      ? "It's still on the clipboard as it was."
+      : "That's why it was taken off the clipboard.";
+    return `${sentence(trouble)} ${place} Drag over the picture to hide what's private, then copy it.`;
+  }
+  if (found.length > 0) return "Click on a box to hide it. Drag over the picture to hide more.";
   return "Did SnipScrub miss something? Drag over the picture to hide it.";
 }
 

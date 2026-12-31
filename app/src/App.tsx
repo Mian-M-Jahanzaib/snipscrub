@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { lastPicture, onNews, sentence, type LastPicture } from "./api";
 import Review from "./Review";
+import SettingsDialog from "./Settings";
 
 type Shown = LastPicture | { kind: "failed"; why: string };
 
@@ -9,6 +10,7 @@ export default function App() {
   const [shown, setShown] = useState<Shown>();
   // Whether there's a newer picture, while the user still works on this one.
   const [newer, setNewer] = useState(false);
+  const [inSettings, setInSettings] = useState(false);
   // What's true right now, for news that comes at any time.
   const now = useRef({ number: 0, changed: false });
   const loading = useRef(Promise.resolve());
@@ -28,10 +30,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const listening = onNews((number) => {
-      // This one was copied again, so it's the newest.
-      if (number === now.current.number) setNewer(false);
-      else if (now.current.changed) setNewer(true);
+    const listening = onNews(({ number, stays }) => {
+      if (number === now.current.number) {
+        // It's the newest again, or there will be news about the next one too.
+        setNewer(false);
+        setShown((shown) => (shown?.kind === "checked" ? { ...shown, stays } : shown));
+      } else if (now.current.changed) setNewer(true);
       else load();
     });
     // Not before it listens, or news could fall in between.
@@ -50,34 +54,57 @@ export default function App() {
     now.current.changed = changed;
   }, []);
 
-  switch (shown?.kind) {
-    case undefined:
-      return null;
-    case "checked":
-      return (
-        <Review
-          key={shown.number}
-          picture={shown}
-          newer={newer}
-          onNewer={load}
-          onChanged={setChanged}
-        />
-      );
-    case "unchecked":
-      return <Message title="Checking the picture…" />;
-    case "failed":
-      return <Message title="Can't show the last picture" text={sentence(shown.why)} />;
-    case "none":
-      return (
-        <Message
-          title="Nothing to review"
-          text="Copy a screenshot, and it shows up here with everything private hidden."
-        />
-      );
-  }
+  const openSettings = () => setInSettings(true);
+  const page = () => {
+    switch (shown?.kind) {
+      case undefined:
+        return null;
+      case "checked":
+        return (
+          <Review
+            key={shown.number}
+            picture={shown}
+            newer={newer}
+            onNewer={load}
+            onChanged={setChanged}
+            onSettings={openSettings}
+          />
+        );
+      case "unchecked":
+        return <Message title="Checking the picture…" onSettings={openSettings} />;
+      case "failed":
+        return (
+          <Message
+            title="Can't show the last picture"
+            text={sentence(shown.why)}
+            onSettings={openSettings}
+          />
+        );
+      case "none":
+        return (
+          <Message
+            title="Nothing to review"
+            text="Copy a screenshot, and it shows up here with everything private hidden."
+            onSettings={openSettings}
+          />
+        );
+    }
+  };
+  return (
+    <>
+      {page()}
+      {inSettings && <SettingsDialog onClose={() => setInSettings(false)} />}
+    </>
+  );
 }
 
-function Message({ title, text }: { title: string; text?: string }) {
+interface MessageProps {
+  title: string;
+  text?: string;
+  onSettings: () => void;
+}
+
+function Message({ title, text, onSettings }: MessageProps) {
   return (
     <main className="message">
       <h1>{title}</h1>
@@ -86,6 +113,7 @@ function Message({ title, text }: { title: string; text?: string }) {
         Closing this window keeps SnipScrub running. To stop it, choose Quit from
         the tray icon's menu.
       </p>
+      <button onClick={onSettings}>Settings</button>
     </main>
   );
 }

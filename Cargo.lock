@@ -2765,6 +2765,7 @@ version = "0.0.1"
 dependencies = [
  "image",
  "serde",
+ "serde_json",
  "snipscrub-core",
  "tauri",
  "tauri-build",

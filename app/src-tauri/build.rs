@@ -8,6 +8,8 @@ fn main() {
         "copy_picture",
         "save_picture",
         "show_saved",
+        "settings",
+        "change_settings",
     ]);
     tauri_build::try_build(Attributes::new().app_manifest(commands)).expect("a build script");
 }

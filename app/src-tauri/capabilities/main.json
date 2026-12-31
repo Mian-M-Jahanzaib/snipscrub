@@ -10,6 +10,8 @@
     "allow-pixels",
     "allow-copy-picture",
     "allow-save-picture",
-    "allow-show-saved"
+    "allow-show-saved",
+    "allow-settings",
+    "allow-change-settings"
   ]
 }

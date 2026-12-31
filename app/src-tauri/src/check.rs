@@ -13,11 +13,11 @@ use crate::marks::{Area, Found};
 use crate::names::{UNREADABLE, name};
 use crate::watch::Outcome;
 
-/// Makes what checks the pictures.
-pub fn checker() -> impl FnMut(&Picture, &dyn Fn()) -> Outcome {
+/// Makes what checks the pictures. `words` are the user's own at that moment.
+pub fn checker(words: impl Fn() -> WordList) -> impl FnMut(&Picture, &dyn Fn()) -> Outcome {
     let reader = Reader::new();
     move |picture, private| match &reader {
-        Ok(reader) => check(reader, picture, private)
+        Ok(reader) => check(reader, picture, &words(), private)
             .unwrap_or_else(|error| Outcome::Unsure(error.to_string())),
         Err(error) => Outcome::Unsure(error.to_string()),
     }
@@ -29,10 +29,10 @@ pub fn checker() -> impl FnMut(&Picture, &dyn Fn()) -> Outcome {
 fn check(
     reader: &Reader,
     picture: &Picture,
+    words: &WordList,
     private: &dyn Fn(),
 ) -> Result<Outcome, Box<dyn Error>> {
-    let words = WordList::default();
-    let mut cleaned = clean_and_warn(reader, &picture.image()?, &words, private)?;
+    let mut cleaned = clean_and_warn(reader, &picture.image()?, words, private)?;
     if cleaned.findings.is_empty() {
         return Ok(Outcome::Fine);
     }
@@ -100,8 +100,9 @@ mod tests {
         apart(|| {
             let (tell, news) = mpsc::channel();
             let tell = move |_, news| tell.send(news).expect("somebody listens");
-            let watch = Watch::start(LIMIT, checker, tell).expect("a watch");
-            let screenshot = screenshot(&["Deploy at 5 pm", "password: hunter2-prod"]);
+            let checker = || checker(|| WordList::new(["falcon"]));
+            let watch = Watch::start(LIMIT, || false, checker, tell).expect("a watch");
+            let screenshot = screenshot(&["Deploy Falcon at 5 pm", "password: hunter2-prod"]);
             let picture = Picture::of(&screenshot).expect("a picture");
             // The window that copied it is gone afterwards, as this thread
             // doesn't answer Windows while it waits.
@@ -116,16 +117,18 @@ mod tests {
                 Last::Unchecked => panic!("the check goes on and on: {news:?}"),
                 Last::Checked(last) => last,
             };
-            assert_eq!(news, Ok(News::Hidden(1)));
+            assert_eq!(news, Ok(News::Hidden(2)));
 
             let found = last.found.expect("no trouble");
-            assert_eq!(found[0].name, "Password");
+            let names: Vec<_> = found.iter().map(|found| found.name.as_str()).collect();
+            assert_eq!(names, ["Your own word", "Password"]);
             let window = hidden_window().expect("a window");
             let picture = Open::by(window).picture().expect("a picture");
             let clean = picture.image().expect("pixels");
             let mut painted = 0;
             for (x, y, after) in clean.enumerate_pixels() {
-                if found[0].boxes.iter().any(|area| area.holds(x, y)) {
+                let mut boxes = found.iter().flat_map(|found| &found.boxes);
+                if boxes.any(|area| area.holds(x, y)) {
                     assert_eq!(*after, burn::COLOR);
                     painted += 1;
                 } else {

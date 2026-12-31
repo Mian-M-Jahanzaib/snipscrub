@@ -1,4 +1,5 @@
-// What the page can ask of the app: the commands in src-tauri/src/review.rs.
+// What the page can ask of the app: the commands in review.rs and settings.rs,
+// both in src-tauri/src.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -33,6 +34,8 @@ export interface Picture {
   found: Found[];
   /** Why nobody knows what's private in it. */
   trouble: string | null;
+  /** Whether the original is on the clipboard. */
+  stays: boolean;
   hidden: Choice;
 }
 
@@ -56,9 +59,27 @@ export const savePicture = (number: number, hidden: Choice) =>
 
 export const showSaved = () => invoke<void>("show_saved");
 
+export interface Settings {
+  /** Whether nothing is hidden before the user says so. */
+  askFirst: boolean;
+  /** The user's own words to hide. */
+  words: string[];
+}
+
+export const loadSettings = () => invoke<Settings>("settings");
+
+export const changeSettings = (settings: Settings) =>
+  invoke<void>("change_settings", { settings });
+
 /** An error of the app as a sentence: it comes in lower case and with no period. */
 export const sentence = (error: string) => `${error[0].toUpperCase()}${error.slice(1)}.`;
 
-/** Calls `tell` with the number of every picture there's news about. */
-export const onNews = (tell: (number: number) => void) =>
-  listen<number>("news", (event) => tell(event.payload));
+/** Something happened to a picture. */
+export interface News {
+  number: number;
+  /** Whether the original is on the clipboard now. */
+  stays: boolean;
+}
+
+export const onNews = (tell: (news: News) => void) =>
+  listen<News>("news", (event) => tell(event.payload));

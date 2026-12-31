@@ -1,12 +1,12 @@
 # app - the tray app
 
-One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, and show the last one in a window, where the user can change what's hidden. A notification, settings and more are still to come ([docs/plan.md](../docs/plan.md), M3).
+One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, and show the last one in a window, where the user can change what's hidden. A notification and more are still to come ([docs/plan.md](../docs/plan.md), M3).
 
 ## Inputs
 
 - The pictures somebody copies to the clipboard. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
 - `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`, `src-tauri/permissions/`.
 
@@ -25,6 +25,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/names.rs` | what the user calls the things the rules find |
 | `src-tauri/src/review.rs` | what the window's page may ask for: the last picture, its pixels, a copy, a saved file |
 | `src-tauri/src/save.rs` | saves a picture to `Pictures\SnipScrub` |
+| `src-tauri/src/settings.rs` | keeps what the user has set |
 | `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
 | `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
 | `src-tauri/tauri.conf.json` | the app's name and id, where the page is, and the content-security policy |
@@ -32,8 +33,9 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src/App.tsx` | the window's page, in React: shows the last picture, and new ones as they come |
 | `src/Review.tsx` | the list of what's hidden, and the buttons |
 | `src/Sheet.tsx` | the picture: clicking on boxes, drawing one, zooming |
+| `src/Settings.tsx` | the dialog with the settings |
 | `src/geometry.ts` | works out what's where in a picture; `test/` checks it |
-| `src/api.ts` | calls the commands in `review.rs` |
+| `src/api.ts` | calls the commands in `review.rs` and `settings.rs` |
 | `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`) |
 | `scripts/check-app.ps1` | drives the built app through its icon and menu, and watches for network connections (`npm run check`) |
 
@@ -44,8 +46,9 @@ What happens in the app:
 3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
 4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
 5. The window shows the last picture as it was copied. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom.
-6. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
-7. Starting the app again opens the window of the copy that's running, and the new one ends.
+6. The gear next to **Save** opens the settings: the user's own words, which are hidden too, and **Ask me first**. With that, a picture stays on the clipboard as it is, and the window opens to ask what to hide.
+7. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
+8. Starting the app again opens the window of the copy that's running, and the new one ends.
 
 ## Run
 
@@ -65,7 +68,7 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 
 - `Pictures\SnipScrub`: the pictures the user saves. An original never gets there.
 - `target\release\snipscrub-app.exe`. There's no installer yet (M4), and `bundle` is off in `tauri.conf.json`: Tauri downloads its installer tools the first time it makes one.
-- On the user's PC, once the window has been opened: `%LOCALAPPDATA%\io.github.mian-m-jahanzaib.snipscrub`, the web view engine's folder. Nothing the window shows is saved there ([0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md)).
+- On the user's PC, in `%LOCALAPPDATA%\io.github.mian-m-jahanzaib.snipscrub`: `settings.json`, once the user has changed something, and the web view engine's folder, once the window has been opened. Nothing the window shows is saved there ([0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md)).
 
 ## Adding to it
 

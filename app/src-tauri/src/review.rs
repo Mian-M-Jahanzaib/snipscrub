@@ -50,8 +50,18 @@ pub enum LastPicture {
         found: Vec<Found>,
         /// Why nobody knows what's private in it.
         trouble: Option<String>,
+        /// Whether the original is on the clipboard.
+        stays: bool,
         hidden: Choice,
     },
+}
+
+/// What the page is told when something happens to a picture.
+#[derive(Clone, Serialize)]
+pub struct PageNews {
+    pub number: u64,
+    /// Whether the original is on the clipboard now.
+    pub stays: bool,
 }
 
 /// The picture that was copied last. From now on, the window shows it.
@@ -152,6 +162,7 @@ impl Shown {
             height: self.image.height(),
             found: found.to_vec(),
             trouble: self.picture.found.as_ref().err().cloned(),
+            stays: self.picture.stays,
             hidden: choice.unwrap_or_else(|| Choice::all(found)),
         }
     }
@@ -242,6 +253,7 @@ mod tests {
             picture: Checked {
                 number: 1,
                 original: Arc::new(Picture::of(&image).unwrap()),
+                stays: false,
                 found: Ok(found.into()),
                 choice: None,
             },

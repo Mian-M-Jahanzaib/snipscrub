@@ -137,7 +137,7 @@ try {
         $root = [Windows.Automation.AutomationElement]::FromHandle($window.Handle)
         $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
             # It depends on what's on the clipboard.
-            Where-Object { $_.Current.Name -match '^Nothing |^Checking |^Couldn''t check | hidden$' }
+            Where-Object { $_.Current.Name -match '^Nothing |^Checking |^Couldn''t check |^Hide | hidden$' }
     } 20
     Assert-That $text 'the window shows its page'
 

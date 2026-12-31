@@ -19,6 +19,7 @@ mod names;
 mod only_copy;
 mod review;
 mod save;
+mod settings;
 mod tray;
 mod watch;
 mod window;
@@ -28,15 +29,16 @@ use std::process;
 use std::sync::Arc;
 
 use snipscrub_core::read::Reader;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent, generate_handler};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry, generate_handler};
 use windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
 use only_copy::OnlyCopy;
-use review::Review;
+use review::{PageNews, Review};
+use settings::Store;
 use tray::Tray;
-use watch::Watch;
+use watch::{News, Watch};
 
 fn main() {
     if let Err(error) = run() {
@@ -70,19 +72,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             review::copy_picture,
             review::save_picture,
             review::show_saved,
+            settings::settings,
+            settings::change_settings,
         ])
         .build(tauri::generate_context!())?;
+    let folder = app.path().app_local_data_dir()?;
+    let store = Arc::new(Store::open(folder.join("settings.json"))?);
+    app.manage(Arc::clone(&store));
     let tray = Arc::new(Tray::new(app.handle())?);
-    let handle = app.handle().clone();
-    let watch = Watch::start(watch::LIMIT, check::checker, move |number, news| {
-        // The icon is the main thread's, and the watch can't wait for it.
-        let (app, tray) = (handle.clone(), Arc::clone(&tray));
-        let _ = handle.run_on_main_thread(move || {
-            tray.show(&news);
-            let _ = app.emit_to(window::NAME, "news", number);
-        });
-    })?;
-    app.manage(watch);
+    app.manage(watch(app.handle().clone(), store, tray)?);
     let handle = app.handle().clone();
     only_copy.when_another_starts(move || window::open_soon(&handle));
 
@@ -99,4 +97,28 @@ fn run() -> Result<(), Box<dyn Error>> {
         _ => {}
     });
     Ok(())
+}
+
+/// Starts the watch on the clipboard, which tells `tray` and the window.
+fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watch, Box<dyn Error>> {
+    let asking = Arc::clone(&store);
+    let checker = move || {
+        let store = Arc::clone(&store);
+        check::checker(move || store.words())
+    };
+    let tell = move |number, news: News| {
+        // The icon is the main thread's, and the watch can't wait for it.
+        let (handle, tray) = (app.clone(), Arc::clone(&tray));
+        let _ = app.run_on_main_thread(move || {
+            tray.show(&news);
+            let stays = news.stays();
+            let _ = handle.emit_to(window::NAME, "news", PageNews { number, stays });
+            if matches!(news, News::Found(_) | News::Unsure(_)) {
+                // The window is how the app asks.
+                window::open_soon(&handle);
+            }
+        });
+    };
+    let asks_first = move || asking.asks_first();
+    Ok(Watch::start(watch::LIMIT, asks_first, checker, tell)?)
 }

@@ -62,8 +62,25 @@ pub enum News {
     Fine,
     /// It couldn't be checked, so it was taken off the clipboard, and why.
     TakenOff(String),
-    /// The original can't be brought back anymore, or it's back already.
+    /// It stays until the user says what to hide: this many private things are
+    /// in it.
+    Found(usize),
+    /// The same, but it couldn't be checked, and why.
+    Unsure(String),
+    /// The user chose the original.
+    Back,
+    /// Something else was copied, and nothing is known about that yet.
     Over,
+}
+
+impl News {
+    /// Whether the original is on the clipboard now.
+    pub fn stays(&self) -> bool {
+        matches!(
+            self,
+            Self::Fine | Self::Found(_) | Self::Unsure(_) | Self::Back
+        )
+    }
 }
 
 /// What's known about the last thing somebody copied.
@@ -84,6 +101,8 @@ pub struct Checked {
     /// Which one it is, counted from when the program started.
     pub number: u64,
     pub original: Arc<Picture>,
+    /// Whether the original is on the clipboard.
+    pub stays: bool,
     pub found: Verdict,
     /// What the user chose to hide, if they did.
     pub choice: Option<Choice>,
@@ -109,10 +128,12 @@ enum Order {
 impl Watch {
     /// Starts it. `checker` makes what checks a picture, which calls what it's
     /// given with that if a first look finds something private. A check that
-    /// takes longer than `limit` is given up. `tell` gets the news and the
-    /// picture's number, and mustn't keep the thread waiting.
+    /// takes longer than `limit` is given up. While `asks_first` says so, no
+    /// picture is swapped before the user has seen it. `tell` gets the news
+    /// and the picture's number. The last two mustn't keep the thread waiting.
     pub fn start<C>(
         limit: Duration,
+        asks_first: impl Fn() -> bool + Send + 'static,
         checker: impl Fn() -> C + Clone + Send + 'static,
         tell: impl Fn(u64, News) + Send + 'static,
     ) -> Result<Self>
@@ -144,7 +165,9 @@ impl Watch {
                     to_check: new_checks(),
                     new_checks: Box::new(new_checks),
                     limit,
+                    asks_first: Box::new(asks_first),
                     tell: Box::new(tell),
+                    is_over: true,
                     count: 0,
                     through: 0,
                     copied: None,
@@ -232,7 +255,10 @@ struct Swapper {
     /// Starts another thread that checks, and returns the way to it.
     new_checks: Box<dyn Fn() -> Sender<(u64, Arc<Picture>)>>,
     limit: Duration,
+    asks_first: Box<dyn Fn() -> bool>,
     tell: Box<dyn Fn(u64, News)>,
+    /// Whether the last news was that something is over.
+    is_over: bool,
     /// How many pictures were copied so far.
     count: u64,
     /// The last of them that needs no checking anymore.
@@ -356,6 +382,8 @@ impl Swapper {
         if self.is_late(&open) {
             return;
         }
+        // What's off the clipboard already can't wait for the user.
+        let stays = !copied.gone && (self.asks_first)();
         let (news, found) = match outcome {
             Outcome::Private => (None, None),
             Outcome::Fine => {
@@ -363,8 +391,11 @@ impl Swapper {
                     let _ = open.put(&copied.original);
                 }
                 drop(open);
-                (self.tell)(number, News::Fine);
+                self.say(number, News::Fine);
                 return;
+            }
+            Outcome::Clean(_, found) if stays => {
+                (Some(News::Found(found.len())), Some(Ok(found.into())))
             }
             Outcome::Clean(picture, found) => {
                 let news = match open.put(&picture) {
@@ -373,17 +404,18 @@ impl Swapper {
                 };
                 (Some(news), Some(Ok(found.into())))
             }
+            Outcome::Unsure(why) if stays => (Some(News::Unsure(why.clone())), Some(Err(why))),
             Outcome::Unsure(why) => (Some(News::TakenOff(why.clone())), Some(Err(why))),
         };
-        if !matches!(news, Some(News::Hidden(_))) {
+        if !stays && !matches!(news, Some(News::Hidden(_))) {
             let _ = open.clear();
         }
         drop(open);
-        copied.gone = true;
+        copied.gone = !stays;
         copied.found = found;
         self.copied = Some(copied);
         if let Some(news) = news {
-            (self.tell)(number, news);
+            self.say(number, news);
         }
     }
 
@@ -401,8 +433,9 @@ impl Swapper {
             && open.put(&copied.original).is_ok()
         {
             copied.gone = false;
+            let number = copied.number;
             drop(open);
-            (self.tell)(copied.number, News::Over);
+            self.say(number, News::Back);
         }
     }
 
@@ -417,6 +450,7 @@ impl Swapper {
             return Last::Checked(Checked {
                 number: copied.number,
                 original: Arc::clone(&copied.original),
+                stays: !copied.gone,
                 found,
                 choice: copied.choice.clone(),
             });
@@ -426,6 +460,7 @@ impl Swapper {
             Some(picture) => Last::Checked(Checked {
                 number: self.count,
                 original: Arc::new(picture),
+                stays: true,
                 found: Ok([].into()),
                 choice: None,
             }),
@@ -445,19 +480,26 @@ impl Swapper {
             choice: checked.choice,
         });
         let news = match hidden {
-            0 => News::Over,
+            0 => News::Back,
             _ => News::Hidden(hidden),
         };
-        (self.tell)(checked.number, news);
+        self.say(checked.number, news);
         Ok(())
     }
 
+    /// Something else was copied, so what's known about the last picture
+    /// doesn't help anymore.
     fn forget(&mut self) {
-        if let Some(copied) = self.copied.take()
-            && copied.gone
-        {
-            (self.tell)(copied.number, News::Over);
+        let copied = self.copied.take();
+        let number = copied.map_or(self.count, |copied| copied.number);
+        if !self.is_over {
+            self.say(number, News::Over);
         }
+    }
+
+    fn say(&mut self, number: u64, news: News) {
+        self.is_over = news == News::Over;
+        (self.tell)(number, news);
     }
 
     /// Whether another program has put something new on the clipboard, and
@@ -513,7 +555,7 @@ fn check_all<C>(
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Instant;
 
     use image::{Rgba, RgbaImage};
@@ -549,6 +591,8 @@ mod tests {
     struct Test {
         window: HWND,
         watch: Watch,
+        /// Whether the user wants to be asked first.
+        asks_first: Arc<AtomicBool>,
         news: Receiver<(u64, News)>,
         /// How many checks have begun.
         checks: Arc<AtomicUsize>,
@@ -593,10 +637,14 @@ mod tests {
                 }
             };
             let tell = move |number, news| tell.send((number, news)).expect("somebody listens");
-            let watch = Watch::start(limit, checker, tell).expect("a watch");
+            let asks_first = Arc::new(AtomicBool::new(false));
+            let asks = Arc::clone(&asks_first);
+            let asks = move || asks.load(Ordering::SeqCst);
+            let watch = Watch::start(limit, asks, checker, tell).expect("a watch");
             Self {
                 window,
                 watch,
+                asks_first,
                 news,
                 checks,
                 go,
@@ -716,6 +764,8 @@ mod tests {
             assert_eq!(test.next_news(), News::Fine);
             test.ends_with(1);
             assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
+            test.copy_text();
+            assert_eq!(test.next_news(), News::Over);
 
             // Cells of a spreadsheet, and shapes of a slide, with a picture
             for format in [CF_UNICODETEXT, office_shapes()] {
@@ -824,8 +874,10 @@ mod tests {
                 assert_eq!(test.next_news(), News::TakenOff(why.into()));
                 assert_eq!(unsafe { CountClipboardFormats() }, 0);
                 test.watch.bring_back();
-                assert_eq!(test.next_news(), News::Over);
+                assert_eq!(test.next_news(), News::Back);
                 assert!(test.on_clipboard() == Some(picture_of(color)));
+                test.copy_text();
+                assert_eq!(test.next_news(), News::Over);
             }
             test.ends_with(2);
         });
@@ -854,7 +906,7 @@ mod tests {
             assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), took_too_long);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Back);
             test.go.send(()).expect("go");
             test.ends_with(3);
             assert!(test.on_clipboard() == Some(picture_of(SLOW)));
@@ -895,11 +947,12 @@ mod tests {
             test.copy(&picture_of(PRIVATE));
             assert_eq!(test.next_news(), News::Hidden(3));
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Back);
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
             // It isn't checked again, but the same picture copied anew is.
             test.ends_with(1);
             test.copy(&picture_of(PRIVATE));
+            assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), News::Hidden(3));
 
             test.copy_text();
@@ -920,26 +973,30 @@ mod tests {
             assert!(matches!(test.watch.last(), Last::Unchecked));
             test.go.send(()).expect("go");
             assert_eq!(test.next_news(), News::Hidden(3));
-            let is_known = || {
+            let is_known = |stays| {
                 let last = test.last();
                 assert_eq!(last.number, 1);
+                assert_eq!(last.stays, stays);
                 assert!(*last.original == picture_of(SLOW));
                 assert_eq!(last.found.expect("a check").to_vec(), vec![found(); 3]);
             };
-            is_known();
+            is_known(false);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Over);
-            is_known();
+            assert_eq!(test.next_news(), News::Back);
+            is_known(true);
 
             // One that's fine is still on the clipboard.
             test.copy(&picture_of(FINE));
+            assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), News::Fine);
             let last = test.last();
             assert_eq!(last.number, 2);
+            assert!(last.stays);
             assert!(*last.original == picture_of(FINE));
             assert_eq!(last.found.expect("a check").to_vec(), vec![]);
 
             test.copy(&picture_of(UNSURE));
+            assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), News::TakenOff("no idea".into()));
             assert_eq!(test.last().found.expect_err("no idea"), "no idea");
 
@@ -970,14 +1027,14 @@ mod tests {
             assert!(test.on_clipboard() == Some(picture_of(90)));
             assert_eq!(test.last().choice, chosen.choice);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Back);
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
 
             // Whoever hides nothing has the original.
             test.watch
                 .copy(picture_of(91), choice(&[], 0))
                 .expect("a copy");
-            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Back);
             test.watch.bring_back();
             test.ends_with(1);
             assert!(test.on_clipboard() == Some(picture_of(91)));
@@ -985,12 +1042,52 @@ mod tests {
             // It works for a picture that was copied before the last, too.
             let before = choice(&[1], 0);
             test.copy(&picture_of(SLOW));
+            assert_eq!(test.next_news(), News::Over);
             test.begins(2);
             test.watch.copy(picture_of(92), before).expect("a copy");
             assert_eq!(test.next_news(), News::Hidden(1));
             test.go.send(()).expect("go");
             test.ends_with(2);
             assert!(test.on_clipboard() == Some(picture_of(92)));
+        });
+    }
+
+    #[test]
+    fn a_picture_stays_if_the_user_wants_to_be_asked_first() {
+        apart(|| {
+            let test = Test::new();
+            test.asks_first.store(true, Ordering::SeqCst);
+            // Not even the first look takes it off.
+            test.copy(&picture_of(EARLY));
+            let copy = unsafe { GetClipboardSequenceNumber() };
+            test.begins(1);
+            test.pause();
+            test.go.send(()).expect("go");
+            assert_eq!(test.next_news(), News::Found(3));
+            let last = test.last();
+            assert!(last.stays);
+            assert_eq!(last.found.clone().expect("a check").len(), 3);
+            test.watch.bring_back();
+            test.ends_with(1);
+            assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
+
+            // The user says what to hide.
+            let choice = Choice::all(&[found()]);
+            let choice = Some(choice);
+            let chosen = Checked { choice, ..last };
+            test.watch.copy(picture_of(90), chosen).expect("a copy");
+            assert_eq!(test.next_news(), News::Hidden(1));
+            assert!(test.on_clipboard() == Some(picture_of(90)));
+            assert!(!test.last().stays);
+
+            test.copy(&picture_of(UNSURE));
+            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Unsure("no idea".into()));
+            assert!(test.on_clipboard() == Some(picture_of(UNSURE)));
+            assert!(test.last().stays);
+            test.copy(&picture_of(FINE));
+            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Fine);
         });
     }
 

@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Environment,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_11,
+    ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2Environment,
     ICoreWebView2Environment5, ICoreWebView2Environment11, ICoreWebView2EnvironmentOptions,
 };
 use webview2_com::{
-    BrowserProcessExitedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2EnvironmentCompletedHandler, ProcessFailedEventHandler, take_pwstr,
+    BrowserProcessExitedEventHandler, ContextMenuRequestedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    ProcessFailedEventHandler, take_pwstr,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
@@ -30,6 +32,18 @@ const ARGUMENTS: &str = concat!(
     // No name but this PC's own, where `tauri dev` serves the page, resolves.
     " --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost\"",
 );
+
+/// All that the menu of a text box is for. The engine would also share the
+/// page, print it, and take dictation (docs/decisions/0023).
+const MENU: &[&str] = &[
+    "undo",
+    "redo",
+    "cut",
+    "copy",
+    "paste",
+    "pasteAndMatchStyle",
+    "selectAll",
+];
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -135,4 +149,32 @@ impl Reports {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Leaves only the usual things to do with text in the menus of `view`.
+pub fn shorten_menus(view: &ICoreWebView2) -> Result<()> {
+    let view: ICoreWebView2_11 = view.cast()?;
+    let opened = ContextMenuRequestedEventHandler::create(Box::new(|_, menu| {
+        let Some(menu) = menu else { return Ok(()) };
+        // Rather no menu than a long one
+        shorten(&menu).or_else(|_| unsafe { menu.SetHandled(true) })
+    }));
+    unsafe { view.add_ContextMenuRequested(&opened, &mut 0)? };
+    Ok(())
+}
+
+fn shorten(menu: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows_core::Result<()> {
+    unsafe {
+        let items = menu.MenuItems()?;
+        let mut count = 0;
+        items.Count(&mut count)?;
+        for place in (0..count).rev() {
+            let mut name = PWSTR::null();
+            items.GetValueAtIndex(place)?.Name(&mut name)?;
+            if !MENU.contains(&take_pwstr(name).as_str()) {
+                items.RemoveValueAtIndex(place)?;
+            }
+        }
+    }
+    Ok(())
 }

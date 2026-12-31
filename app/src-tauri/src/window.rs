@@ -8,7 +8,7 @@ use std::thread;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, shorten_menus};
 
 /// What Tauri knows the window by.
 pub const NAME: &str = "main";
@@ -52,6 +52,8 @@ fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
         })
         // No printing, no reloading, no search bar.
         .browser_accelerator_keys(false)
+        // The engine doesn't remember what's typed.
+        .general_autofill_enabled(false)
         .with_environment(environment)
         // Browsing data stays in memory, never in the web view's folder on disk.
         .incognito(true)
@@ -59,6 +61,7 @@ fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
     let empty = window.clone();
     window.with_webview(move |view| {
         if let Ok(view) = unsafe { view.controller().CoreWebView2() } {
+            let _ = shorten_menus(&view);
             let _ = reports.delete_new_ones(&view, move || {
                 let _ = empty.destroy();
             });
