@@ -19,7 +19,7 @@ If you paste without looking, what you paste is already covered.
 ## What v0.1 will catch
 
 - API keys and tokens, private keys, JWTs
-- Passwords in `.env` lines, database URLs with passwords in them
+- Passwords in `.env` files, code, commands and messages, and database URLs with passwords in them
 - Emails, phone numbers, card numbers, IP addresses
 - Any words you add to your own list (your name, your company, client names)
 
