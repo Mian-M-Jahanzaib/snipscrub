@@ -6,7 +6,7 @@ One job: run SnipScrub in the notification area, where it swaps every copied scr
 
 - The pictures somebody copies to the clipboard. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
 - `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`, `src-tauri/permissions/`.
 
@@ -25,6 +25,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/names.rs` | what the user calls the things the rules find |
 | `src-tauri/src/review.rs` | what the window's page may ask for: the last picture, its pixels, a copy, a saved file |
 | `src-tauri/src/save.rs` | saves a picture to `Pictures\SnipScrub` |
+| `src-tauri/src/elsewhere.rs` | finds out where else the original of a picture may be |
 | `src-tauri/src/settings.rs` | keeps what the user has set |
 | `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
 | `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
@@ -33,6 +34,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src/App.tsx` | the window's page, in React: shows the last picture, and new ones as they come |
 | `src/Review.tsx` | the list of what's hidden, and the buttons |
 | `src/Sheet.tsx` | the picture: clicking on boxes, drawing one, zooming |
+| `src/Elsewhere.tsx` | the lines about where else the original may be |
 | `src/Settings.tsx` | the dialog with the settings |
 | `src/geometry.ts` | works out what's where in a picture; `test/` checks it |
 | `src/api.ts` | calls the commands in `review.rs` and `settings.rs` |
@@ -45,7 +47,7 @@ What happens in the app:
 2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. A picture that can't be checked is taken off too, and so is one whose check takes longer than a minute.
 3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
 4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
-5. The window shows the last picture as it was copied. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom.
+5. The window shows the last picture as it was copied. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom. If Windows has kept the original in the Screenshots folder or its clipboard history, the window says so.
 6. The gear next to **Save** opens the settings: the user's own words, which are hidden too, and **Ask me first**. With that, a picture stays on the clipboard as it is, and the window opens to ask what to hide.
 7. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
 8. Starting the app again opens the window of the copy that's running, and the new one ends.

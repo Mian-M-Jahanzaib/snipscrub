@@ -13,6 +13,7 @@
 mod apart;
 mod check;
 mod clipboard;
+mod elsewhere;
 mod engine;
 mod marks;
 mod names;
@@ -72,6 +73,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             review::copy_picture,
             review::save_picture,
             review::show_saved,
+            review::elsewhere,
+            review::show_original,
             settings::settings,
             settings::change_settings,
         ])

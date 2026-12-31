@@ -8,6 +8,7 @@ import {
   type Choice,
   type Picture,
 } from "./api";
+import Elsewhere from "./Elsewhere";
 import { changed, type Mark } from "./geometry";
 import Sheet from "./Sheet";
 
@@ -189,6 +190,7 @@ export default function Review(props: Props) {
             </li>
           )}
         </ul>
+        {count > 0 && <Elsewhere number={number} onError={fail} />}
         <footer>
           <p role="status">
             {note?.text}{" "}

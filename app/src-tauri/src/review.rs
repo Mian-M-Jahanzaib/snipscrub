@@ -15,6 +15,7 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, State};
 
 use crate::clipboard::Picture;
+use crate::elsewhere::{self, Elsewhere};
 use crate::marks::{Area, Choice, Found};
 use crate::save;
 use crate::watch::{Checked, Last, Watch};
@@ -139,6 +140,24 @@ pub fn show_saved(review: State<Review>) -> Answer<()> {
     save::show(&file.ok_or("nothing was saved")?).map_err(to_text)
 }
 
+/// Where the original of this picture may be, besides the clipboard.
+#[tauri::command(async)]
+pub fn elsewhere(review: State<Review>, number: u64) -> Answer<Elsewhere> {
+    let shown = review.shown(number)?;
+    Ok(Elsewhere::look(
+        shown.image.dimensions(),
+        shown.picture.copied,
+    ))
+}
+
+/// Opens the folder where Windows saved the original of this picture.
+#[tauri::command(async)]
+pub fn show_original(review: State<Review>, number: u64) -> Answer<()> {
+    let shown = review.shown(number)?;
+    let file = elsewhere::file(shown.image.dimensions(), shown.picture.copied);
+    save::show(&file.ok_or("it isn't there anymore")?).map_err(to_text)
+}
+
 impl Review {
     /// The window is closed: nothing needs the pixels anymore.
     pub fn end(&self) {
@@ -225,6 +244,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use image::Rgba;
 
     use super::*;
@@ -252,6 +273,7 @@ mod tests {
         Shown {
             picture: Checked {
                 number: 1,
+                copied: SystemTime::now(),
                 original: Arc::new(Picture::of(&image).unwrap()),
                 stays: false,
                 found: Ok(found.into()),

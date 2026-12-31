@@ -13,7 +13,7 @@ use std::result;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
@@ -100,6 +100,8 @@ type Verdict = result::Result<Arc<[Found]>, String>;
 pub struct Checked {
     /// Which one it is, counted from when the program started.
     pub number: u64,
+    /// When it was copied.
+    pub copied: SystemTime,
     pub original: Arc<Picture>,
     /// Whether the original is on the clipboard.
     pub stays: bool,
@@ -169,6 +171,7 @@ impl Watch {
                     tell: Box::new(tell),
                     is_over: true,
                     count: 0,
+                    time: SystemTime::now(),
                     through: 0,
                     copied: None,
                 };
@@ -238,6 +241,7 @@ pub fn hidden_window() -> Result<HWND> {
 /// A picture somebody copied.
 struct Copied {
     number: u64,
+    time: SystemTime,
     original: Arc<Picture>,
     /// Whether it has been taken off the clipboard.
     gone: bool,
@@ -259,8 +263,9 @@ struct Swapper {
     tell: Box<dyn Fn(u64, News)>,
     /// Whether the last news was that something is over.
     is_over: bool,
-    /// How many pictures were copied so far.
+    /// How many pictures were copied so far, and when the last one was.
     count: u64,
+    time: SystemTime,
     /// The last of them that needs no checking anymore.
     through: u64,
     /// The last one, until something else is copied. It's only kept in memory,
@@ -329,9 +334,11 @@ impl Swapper {
             self.start_clock();
         }
         self.count += 1;
+        self.time = SystemTime::now();
         let original = Arc::new(picture);
         self.copied = Some(Copied {
             number: self.count,
+            time: self.time,
             original: Arc::clone(&original),
             gone: false,
             found: None,
@@ -449,6 +456,7 @@ impl Swapper {
             };
             return Last::Checked(Checked {
                 number: copied.number,
+                copied: copied.time,
                 original: Arc::clone(&copied.original),
                 stays: !copied.gone,
                 found,
@@ -459,6 +467,7 @@ impl Swapper {
         match Open::by(self.window).picture() {
             Some(picture) => Last::Checked(Checked {
                 number: self.count,
+                copied: self.time,
                 original: Arc::new(picture),
                 stays: true,
                 found: Ok([].into()),
@@ -474,6 +483,7 @@ impl Swapper {
         let hidden = checked.choice.as_ref().map_or(0, Choice::hides);
         self.copied = Some(Copied {
             number: checked.number,
+            time: checked.copied,
             original: checked.original,
             gone: hidden > 0,
             found: Some(checked.found),

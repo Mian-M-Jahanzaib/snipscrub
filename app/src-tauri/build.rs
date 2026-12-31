@@ -8,6 +8,8 @@ fn main() {
         "copy_picture",
         "save_picture",
         "show_saved",
+        "elsewhere",
+        "show_original",
         "settings",
         "change_settings",
     ]);

@@ -59,6 +59,22 @@ export const savePicture = (number: number, hidden: Choice) =>
 
 export const showSaved = () => invoke<void>("show_saved");
 
+/** Where the original of a picture may be, besides the clipboard. */
+export interface Places {
+  /** Windows' clipboard history is on, */
+  history: boolean;
+  /** and goes to the user's other devices. */
+  synced: boolean;
+  /** It's in the folder for screenshots, */
+  saved: boolean;
+  /** and OneDrive uploads that. */
+  uploaded: boolean;
+}
+
+export const elsewhere = (number: number) => invoke<Places>("elsewhere", { number });
+
+export const showOriginal = (number: number) => invoke<void>("show_original", { number });
+
 export interface Settings {
   /** Whether nothing is hidden before the user says so. */
   askFirst: boolean;

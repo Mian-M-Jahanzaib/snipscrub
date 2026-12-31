@@ -11,6 +11,8 @@
     "allow-copy-picture",
     "allow-save-picture",
     "allow-show-saved",
+    "allow-elsewhere",
+    "allow-show-original",
     "allow-settings",
     "allow-change-settings"
   ]
