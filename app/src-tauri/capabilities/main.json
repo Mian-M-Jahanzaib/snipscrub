@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "All that the window's page can ask of the app.",
+  "description": "All that the page of the window with the last picture can ask of the app.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",

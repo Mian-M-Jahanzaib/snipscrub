@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import Notice from "./Notice";
 import "./styles.css";
 
 // The browser's own menu has nothing to do with the app, but it can paste text.
@@ -10,6 +11,6 @@ document.addEventListener("contextmenu", (event) => {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {location.hash === "#notice" ? <Notice /> : <App />}
   </StrictMode>,
 );

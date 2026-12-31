@@ -4,6 +4,7 @@ import {
   savePicture,
   sentence,
   showSaved,
+  things,
   type Area,
   type Choice,
   type Picture,
@@ -56,14 +57,14 @@ export default function Review(props: Props) {
   const [busy, setBusy] = useState(false);
 
   const marks = useMemo<Mark[]>(() => {
-    const things = found.map(({ name, boxes }, place) => {
+    const detected = found.map(({ name, boxes }, place) => {
       const hidden = choice.found.includes(place);
       return { id: `found ${place}`, name, boxes, hidden };
     });
     const own = choice.own.map((box, place) => {
       return { id: `own ${place}`, name: OWN, boxes: [box], hidden: true };
     });
-    return [...things, ...own];
+    return [...detected, ...own];
   }, [found, choice]);
   const kinds = useMemo(
     () => [...Map.groupBy(found.keys(), (place) => found[place].name)],
@@ -219,9 +220,8 @@ export default function Review(props: Props) {
 }
 
 function title(hidden: number, { found, trouble, stays }: Picture): string {
-  const things = hidden === 1 ? "1 thing" : `${hidden} things`;
-  if (hidden > 0 && stays) return `Hide ${things}?`;
-  if (hidden > 0) return `${things} ${hidden === 1 ? "is" : "are"} hidden`;
+  if (hidden > 0 && stays) return `Hide ${things(hidden)}?`;
+  if (hidden > 0) return `${things(hidden)} ${hidden === 1 ? "is" : "are"} hidden`;
   if (trouble) return "Couldn't check this picture";
   return found.length > 0 ? "Nothing is hidden" : "Nothing private found";
 }

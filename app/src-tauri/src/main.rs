@@ -2,9 +2,10 @@
 //!
 //! It starts with no window, only an icon in the notification area, and watches
 //! the clipboard: a screenshot copied there with something private in it is
-//! swapped for a clean one. The icon says so, and its menu brings the original
-//! back, opens a window that shows what was hidden, or quits. Closing the
-//! window destroys its web view, so the app idles without one.
+//! swapped for a clean one. A small notice says so, and so does the icon. The
+//! icon's menu brings the original back, opens a window that shows what was
+//! hidden, or quits. Closing a window destroys its web view, so the app idles
+//! without one.
 
 // Release builds run without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -17,6 +18,7 @@ mod elsewhere;
 mod engine;
 mod marks;
 mod names;
+mod notice;
 mod only_copy;
 mod promise;
 mod review;
@@ -78,6 +80,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             review::show_original,
             settings::settings,
             settings::change_settings,
+            notice::notice,
+            notice::reply,
         ])
         .build(tauri::generate_context!())?;
     let folder = app.path().app_local_data_dir()?;
@@ -95,9 +99,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             code: None, api, ..
         } => api.prevent_exit(),
         RunEvent::WindowEvent {
+            label,
             event: WindowEvent::Destroyed,
             ..
-        } => app.state::<Review>().end(),
+        } if label == window::NAME => app.state::<Review>().end(),
         _ => {}
     });
     Ok(())
@@ -117,9 +122,11 @@ fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watc
             tray.show(&news);
             let stays = news.stays();
             let _ = handle.emit_to(window::NAME, "news", PageNews { number, stays });
-            if matches!(news, News::Found(_) | News::Unsure(_)) {
+            match news {
                 // The window is how the app asks.
-                window::open_soon(&handle);
+                News::Found(_) | News::Unsure(_) => window::open_soon(&handle),
+                News::Hidden(_) | News::TakenOff(_) => notice::open_soon(&handle),
+                News::Fine | News::Back | News::Over => notice::close(&handle),
             }
         });
     };

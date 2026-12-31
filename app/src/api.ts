@@ -1,5 +1,5 @@
-// What the page can ask of the app: the commands in review.rs and settings.rs,
-// both in src-tauri/src.
+// What the pages can ask of the app: the commands in review.rs, settings.rs and
+// notice.rs, all in src-tauri/src.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -86,6 +86,25 @@ export const loadSettings = () => invoke<Settings>("settings");
 
 export const changeSettings = (settings: Settings) =>
   invoke<void>("change_settings", { settings });
+
+/** What a notice says about the last picture. */
+export interface NoticeText {
+  /** What was hidden, one name for each thing. */
+  names: string[];
+  /** Why nobody knows what's private in it. It's off the clipboard then. */
+  trouble: string | null;
+  /** How long it stays. */
+  seconds: number;
+}
+
+/** Shows the notice, or closes it if there's nothing to say anymore. */
+export const loadNotice = () => invoke<NoticeText | null>("notice");
+
+/** Does what the user wants, and closes the notice. */
+export const reply = (reply: "review" | "undo" | "nothing") =>
+  invoke<void>("reply", { reply });
+
+export const things = (count: number) => (count === 1 ? "1 thing" : `${count} things`);
 
 /** An error of the app as a sentence: it comes in lower case and with no period. */
 export const sentence = (error: string) => `${error[0].toUpperCase()}${error.slice(1)}.`;

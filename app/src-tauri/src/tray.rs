@@ -7,6 +7,9 @@ use tauri::{AppHandle, Manager, Runtime};
 use crate::watch::{News, Watch};
 use crate::window;
 
+/// What Tauri knows the icon by.
+const ICON: &str = "main";
+
 /// Menu item ids.
 const OPEN: &str = "open";
 const BRING_BACK: &str = "bring-back";
@@ -32,7 +35,7 @@ impl<R: Runtime> Tray<R> {
         let separator = PredefinedMenuItem::separator(app)?;
         let menu = Menu::with_items(app, &[&open, &bring_back, &separator, &quit])?;
 
-        let mut tray = TrayIconBuilder::with_id("main")
+        let mut tray = TrayIconBuilder::with_id(ICON)
             .tooltip(tooltip(&News::Over))
             .menu(&menu)
             .show_menu_on_left_click(false)
@@ -66,6 +69,13 @@ impl<R: Runtime> Tray<R> {
         let is_kept = matches!(news, News::Hidden(_) | News::TakenOff(_));
         let _ = self.bring_back.set_enabled(is_kept);
     }
+}
+
+/// The window behind the icon, as a number. Nobody sees it, and it's there as
+/// long as the app runs.
+pub fn window<R: Runtime>(app: &AppHandle<R>) -> window::Result<isize> {
+    let icon = app.tray_by_id(ICON).ok_or("there's no icon")?;
+    Ok(icon.with_inner_tray_icon(|icon| icon.window_handle() as isize)?)
 }
 
 /// What the icon says when the mouse is over it.

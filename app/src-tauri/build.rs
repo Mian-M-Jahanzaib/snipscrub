@@ -1,7 +1,7 @@
 use tauri_build::{AppManifest, Attributes};
 
 fn main() {
-    // The page may call these, and only as `capabilities/main.json` allows.
+    // The pages may call these, and only as the files in `capabilities` allow.
     let commands = AppManifest::new().commands(&[
         "last_picture",
         "pixels",
@@ -12,6 +12,8 @@ fn main() {
         "show_original",
         "settings",
         "change_settings",
+        "notice",
+        "reply",
     ]);
     tauri_build::try_build(Attributes::new().app_manifest(commands)).expect("a build script");
 }

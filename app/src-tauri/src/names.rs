@@ -1,7 +1,7 @@
 //! What the window calls the things the rules find.
 
 /// What looks like text, but nobody could read.
-pub const UNREADABLE: &str = "Can't be read";
+pub const UNREADABLE: &str = "Unreadable text";
 
 /// Rules whose name says too little.
 const NAMES: &[(&str, &str)] = &[

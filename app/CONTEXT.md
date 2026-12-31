@@ -1,12 +1,12 @@
 # app - the tray app
 
-One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, and show the last one in a window, where the user can change what's hidden. A notification and more are still to come ([docs/plan.md](../docs/plan.md), M3).
+One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, says so in a small notice, and shows the last one in a window, where the user can change what's hidden. More is still to come ([docs/plan.md](../docs/plan.md), M3).
 
 ## Inputs
 
 - The pictures somebody copies to the clipboard. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
 - `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed), [0027](../docs/decisions/0027-the-notice-is-a-window-of-its-own.md) (what the notice says, and why it's not one of Windows' own).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`, `src-tauri/permissions/`.
 
@@ -16,7 +16,8 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 |---|---|
 | `src-tauri/src/main.rs` | puts the parts together, and keeps the app in the tray when the window closes |
 | `src-tauri/src/tray.rs` | the tray icon and its menu |
-| `src-tauri/src/window.rs` | opens the window, or shows the one there is |
+| `src-tauri/src/window.rs` | opens the window with the last picture, or shows the one there is; every web view of the app is made here |
+| `src-tauri/src/notice.rs` | the notice: when there's one, where it sits, and what its buttons do |
 | `src-tauri/src/engine.rs` | sets up the web view's engine: off the network, with its crash reports deleted |
 | `src-tauri/src/watch.rs` | the watch on the clipboard: has each picture checked, and swaps it or takes it off |
 | `src-tauri/src/clipboard.rs` | reads the picture on the clipboard, and puts another in its place |
@@ -24,21 +25,23 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/check.rs` | cleans a picture for the watch, and lists what was found in it |
 | `src-tauri/src/marks.rs` | what's marked in a picture: what was found, and what the user wants hidden |
 | `src-tauri/src/names.rs` | what the user calls the things the rules find |
-| `src-tauri/src/review.rs` | what the window's page may ask for: the last picture, its pixels, a copy, a saved file |
+| `src-tauri/src/review.rs` | what the page of the window may ask for: the last picture, its pixels, a copy, a saved file |
 | `src-tauri/src/save.rs` | saves a picture to `Pictures\SnipScrub` |
 | `src-tauri/src/elsewhere.rs` | finds out where else the original of a picture may be |
 | `src-tauri/src/settings.rs` | keeps what the user has set |
 | `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
 | `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
 | `src-tauri/tauri.conf.json` | the app's name and id, where the page is, and the content-security policy |
-| `src-tauri/capabilities/main.json` | which commands the page may call |
-| `src/App.tsx` | the window's page, in React: shows the last picture, and new ones as they come |
+| `src-tauri/capabilities/` | which commands a page may call: `main.json` for the window, `notice.json` for the notice |
+| `src/main.tsx` | shows one of the two pages, both in React |
+| `src/App.tsx` | the window's page: shows the last picture, and new ones as they come |
 | `src/Review.tsx` | the list of what's hidden, and the buttons |
 | `src/Sheet.tsx` | the picture: clicking on boxes, drawing one, zooming |
 | `src/Elsewhere.tsx` | the lines about where else the original may be |
 | `src/Settings.tsx` | the dialog with the settings |
+| `src/Notice.tsx` | the notice's page |
 | `src/geometry.ts` | works out what's where in a picture; `test/` checks it |
-| `src/api.ts` | calls the commands in `review.rs` and `settings.rs` |
+| `src/api.ts` | calls the commands in `review.rs`, `settings.rs` and `notice.rs` |
 | `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`) |
 | `scripts/check-app.ps1` | drives the built app through its icon and menu, and watches for network connections (`npm run check`) |
 
@@ -46,7 +49,7 @@ What happens in the app:
 
 1. It starts with no window, only the tray icon. New icons sit behind the `^` arrow next to the clock until the user drags them out.
 2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. Whoever pastes before that waits for it, but no longer than four seconds. A picture that can't be checked is taken off too, and so is one whose check takes longer than a minute.
-3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
+3. A notice at the bottom left of the screen says what was hidden, for ten seconds, without taking the focus. **Review** opens the window, and **Undo** puts the original back, which stays in memory until the next copy. The icon says how much was hidden too, when the mouse is over it, and **Bring back the original** in its menu does the same as Undo.
 4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
 5. The window shows the last picture as it was copied. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom. If Windows has kept the original in the Screenshots folder or its clipboard history, the window says so.
 6. The gear next to **Save** opens the settings: the user's own words, which are hidden too, and **Ask me first**. With that, a picture stays on the clipboard as it is, and the window opens to ask what to hide.
@@ -77,7 +80,7 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 
 - A package that makes network requests is never added, neither an npm one nor a Tauri plugin ([0007](../docs/decisions/0007-no-network-access.md)).
 - A test that needs the clipboard goes into `apart`, so it never touches the one of whoever runs it.
-- A command for the page is listed in three places: `invoke_handler` in `main.rs`, `build.rs`, and `src-tauri/capabilities/main.json`. Anything else it calls is refused.
+- A command for a page is listed in three places: `invoke_handler` in `main.rs`, `build.rs`, and the page's file in `src-tauri/capabilities/`. Anything else it calls is refused.
 - The page never gets a pixel that's hidden. Painting is done in Rust, with `burn` ([0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md)).
 
 ## Check
