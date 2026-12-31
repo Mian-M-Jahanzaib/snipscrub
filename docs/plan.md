@@ -83,6 +83,8 @@ Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys):
 
 status: not started
 
+- [ ] Start with Windows, with a switch for it in the settings
+- [ ] A button that replaces the saved original with the clean picture, once the user says so (changes [0006](decisions/0006-warn-about-original-copies.md))
 - [ ] Installer, plus an application for free open-source code signing (SignPath Foundation)
 - [ ] Ship Microsoft's `onnxruntime.dll` next to the program, with its MIT license in the notices ([0009](decisions/0009-line-model-for-code-text.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)
