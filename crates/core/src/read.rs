@@ -324,20 +324,29 @@ impl Reader {
 
         let bitmap = to_software_bitmap(pixels)?;
         let result = self.engine.RecognizeAsync(&bitmap)?.join()?;
+        // Windows OCR straightens an image whose text looks tilted to it, and
+        // the boxes it gives are the ones in the straightened image. Mountains
+        // on the wallpaper are enough for it to see a tilt that isn't there.
+        let tilt = result
+            .TextAngle()
+            .and_then(|angle| angle.Value())
+            .unwrap_or(0.0) as f32;
+        let (middle_x, middle_y) = (width as f32 / 2.0, height as f32 / 2.0);
 
         let mut lines = Vec::new();
         for line in result.Lines()? {
             let mut words = Vec::new();
             for word in line.Words()? {
                 let r = word.BoundingRect()?;
+                let rect = Rect {
+                    x: r.X / scale,
+                    y: r.Y / scale,
+                    width: r.Width / scale,
+                    height: r.Height / scale,
+                };
                 words.push(Word {
                     text: word.Text()?.to_string_lossy(),
-                    rect: Rect {
-                        x: r.X / scale,
-                        y: r.Y / scale,
-                        width: r.Width / scale,
-                        height: r.Height / scale,
-                    },
+                    rect: rect.turned(tilt, middle_x, middle_y),
                 });
             }
             lines.push(Line { words, pass });

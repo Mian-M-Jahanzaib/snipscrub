@@ -58,6 +58,25 @@ impl Rect {
         }
     }
 
+    /// The smallest upright rectangle that holds this one after a turn of
+    /// `degrees` clockwise around the point `x`, `y`.
+    pub fn turned(&self, degrees: f32, x: f32, y: f32) -> Rect {
+        if degrees == 0.0 {
+            return *self;
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let dx = self.x + self.width / 2.0 - x;
+        let dy = self.y + self.height / 2.0 - y;
+        let width = self.width * cos.abs() + self.height * sin.abs();
+        let height = self.width * sin.abs() + self.height * cos.abs();
+        Rect {
+            x: x + dx * cos - dy * sin - width / 2.0,
+            y: y + dx * sin + dy * cos - height / 2.0,
+            width,
+            height,
+        }
+    }
+
     /// The part of this rectangle inside a `width` x `height` image, as whole
     /// pixels `(x0, y0, x1, y1)` with `x1` and `y1` exclusive. Empty if outside.
     pub fn pixel_bounds(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
@@ -180,6 +199,31 @@ mod tests {
             pass: Pass::First,
         };
         assert_eq!(line.text(), "");
+    }
+
+    #[test]
+    fn a_turned_rect_holds_all_of_the_word() {
+        let word = rect(60.0, 20.0, 40.0, 10.0);
+        assert_eq!(word.turned(0.0, 50.0, 50.0), word);
+
+        let same = |a: Rect, b: Rect| {
+            let pairs = [
+                (a.x, b.x),
+                (a.y, b.y),
+                (a.right(), b.right()),
+                (a.bottom(), b.bottom()),
+            ];
+            pairs.iter().all(|(a, b)| (a - b).abs() < 0.001)
+        };
+        // Clockwise: what was above the middle is on its right.
+        let quarter = word.turned(90.0, 50.0, 50.0);
+        assert!(same(quarter, rect(70.0, 60.0, 10.0, 40.0)), "{quarter:?}");
+
+        let corners = [(60.0, 20.0), (100.0, 20.0), (60.0, 30.0), (100.0, 30.0)];
+        let corners = corners.map(|(x, y)| rect(x, y, 0.0, 0.0).turned(-4.0, 50.0, 50.0));
+        let around = corners.into_iter().reduce(|a, b| a.union(&b)).unwrap();
+        let tilted = word.turned(-4.0, 50.0, 50.0);
+        assert!(same(tilted, around), "{tilted:?} {around:?}");
     }
 
     #[test]
