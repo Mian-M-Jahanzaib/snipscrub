@@ -167,9 +167,11 @@ fn after_dot(c: &[char], k: usize) -> Option<usize> {
 /// The number an address may have in one of its four places. Up to 299, as
 /// a slashed zero is also read as `6` or `8`: `2.283` for `2.203`.
 fn value(digits: &[u32]) -> Option<u32> {
+    if !matches!(digits, [_] | [1..=9, _] | [1..=9, _, _]) {
+        return None;
+    }
     let value = digits.iter().fold(0, |v, d| v * 10 + d);
-    let plain = digits.len() == 1 || digits.first() != Some(&0);
-    (matches!(digits.len(), 1..=3) && plain && value < 300).then_some(value)
+    (value < 300).then_some(value)
 }
 
 /// Whether a user or `//` before it, or a port or a prefix length after it,
@@ -190,7 +192,7 @@ fn host_sign(c: &[char], at: usize, end: usize) -> bool {
 /// dots, as it does in small fonts: `192168.4.17`, `10.6776.108`. Only the
 /// ranges of private networks, as other numbers rarely start so, and
 /// addresses with one dot lost that start with three digits, which versions
-/// don't: `203.0.113202`.
+/// don't: `203.0.113202`, `192.02.129`.
 fn lost_dots(c: &[char], at: usize) -> Option<usize> {
     if !number::starts(c, at, &['.']) {
         return None;
@@ -203,7 +205,10 @@ fn lost_dots(c: &[char], at: usize) -> Option<usize> {
         groups.push(group);
     }
     let digits: Vec<u32> = groups.iter().flat_map(|g| g.digits.clone()).collect();
-    let long = groups.iter().any(|g| g.digits.len() > 3);
+    // No number of an address starts with a 0 and goes on.
+    let zero = |g: &Group| g.digits.len() > 1 && g.digits[0] == 0 && g.digits[1] != 0;
+    let zero = groups.iter().any(zero);
+    let long = zero || groups.iter().any(|g| g.digits.len() > 3);
     // `10.12.2026` is a date.
     let year = matches!(last(&groups).digits[..], [1, 9, _, _] | [2, 0, _, _]);
     if !matches!(groups.len(), 2 | 3)
@@ -218,7 +223,7 @@ fn lost_dots(c: &[char], at: usize) -> Option<usize> {
     let public = groups.len() == 3
         && groups[0].digits.len() == 3
         && groups[0].sure == 3
-        && groups[1..].iter().any(|g| g.digits.len() > 4);
+        && (groups[1..].iter().any(|g| g.digits.len() > 4) || zero);
     // Where the dots that were read are, as a count of digits before each.
     let read: Vec<usize> = groups
         .iter()
@@ -370,6 +375,7 @@ mod tests {
             (&["17229.207.20S"], "17229.207.20S"),
             // And one lost dot in any other that starts with three digits.
             (&["203.0.113202"], "203.0.113202"),
+            (&["192.02.129"], "192.02.129"),
             // A whole number read as letters.
             (&["from", "198.51.", "lee.", "77"], "198.51. lee. 77"),
             (&["2e3.a.113.59"], "2e3.a.113.59"),
@@ -435,6 +441,8 @@ mod tests {
             &["Chrome", "131.0.6778"],
             &["10.0.26100"],
             &["see", "section", "11.3.2.5"],
+            // Two numbers that the OCR stuck together
+            &["+442079460142192.0.2.7"],
         ] {
             assert!(addresses(words).is_empty(), "{words:?}");
         }

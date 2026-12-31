@@ -76,6 +76,11 @@ const SAME_RUN_LETTERS: f32 = 1.6;
 const CUT_LETTERS: f32 = 0.3;
 const CUT_USUAL: f32 = 0.5;
 const USUAL_WORDS: usize = 4;
+/// In a narrow font, a gap that's at least this share of the usual one is a
+/// real space, on a row with this many gaps without a sign beside them (see
+/// `Text::narrow`).
+const NARROW: f32 = 0.7;
+const NARROW_GAPS: usize = 2;
 /// The narrowest space between two words, in letter widths. What's nearer to
 /// a word is more of it.
 const SPACE: f32 = 0.35;
@@ -173,9 +178,16 @@ fn in_run(text: &Text) -> Vec<Match> {
 fn in_runs(texts: &[Text], wraps: &Wraps, own_words: &WordList) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
-        let found = in_run(text).into_iter();
-        let own = own_words.find(text);
-        hits.extend(found.chain(own).map(|found| Hit {
+        let mut found = in_run(text);
+        found.extend(own_words.find(text));
+        if let Some((narrow, at)) = text.narrow() {
+            let more = in_run(&narrow).into_iter();
+            found.extend(more.map(|Match { rule, chars }| Match {
+                rule,
+                chars: at[chars.start]..at[chars.end - 1] + 1,
+            }));
+        }
+        hits.extend(found.into_iter().map(|found| Hit {
             rule: found.rule,
             parts: vec![(run, found.chars)],
             boxes: None,
@@ -255,9 +267,11 @@ impl<'a> Text<'a> {
                 if let Some((last, piece)) = before {
                     let same_line = piece == p;
                     match join(last, word, same_line.then_some(line.pass), height) {
-                        Join::Glued if !same_line && read_twice(last, word) => skip = 1,
-                        Join::Glued if !same_line && thin_start(last, word) => {
-                            text.stray.push(text.chars.len());
+                        Join::Glued if !same_line => {
+                            skip = read_twice(last, word);
+                            if skip == 0 && thin_start(last, word) {
+                                text.stray.push(text.chars.len());
+                            }
                         }
                         Join::Glued => {}
                         Join::Soft => {
@@ -271,8 +285,15 @@ impl<'a> Text<'a> {
                 }
                 let w = text.words.len();
                 text.words.push(word);
-                for (i, c) in word.text.chars().enumerate().skip(skip) {
-                    text.chars.push(clean(c));
+                let c: Vec<char> = word.text.chars().collect();
+                for (i, &ch) in c.iter().enumerate().skip(skip) {
+                    // The OCR reads a `:` as `•.` at times. `•••.` is a mask.
+                    let colon =
+                        |k: usize| k > 0 && c[k..].starts_with(&['•', '.']) && c[k - 1] != '•';
+                    if i > 0 && colon(i - 1) {
+                        continue;
+                    }
+                    text.chars.push(if colon(i) { ':' } else { clean(ch) });
                     text.from.push(Some((w, i)));
                 }
                 before = Some((word, p));
@@ -296,6 +317,58 @@ impl<'a> Text<'a> {
         self.chars.extend(&next.chars);
         self.stray.extend(next.stray.iter().map(|k| chars + k));
         self.cuts.extend(next.cuts.iter().map(|k| chars + k));
+    }
+
+    /// This text with a space in every gap that's about as wide as the row's
+    /// usual one, and for each of its characters the one here. The narrow
+    /// fonts of windows and messages have no wider spaces, and next to a sign
+    /// they were taken for none: `Password` `for` `Mei:` `hunter2`. `None` if
+    /// there's no such gap.
+    fn narrow(&self) -> Option<(Text<'a>, Vec<usize>)> {
+        let mut gaps = vec![None; self.chars.len()];
+        let mut last = None;
+        for (k, from) in self.from.iter().enumerate() {
+            let Some((word, _)) = *from else { continue };
+            if let Some(last) = last.replace(word).filter(|last| *last != word) {
+                let gap = self.words[word].rect.x - self.words[last].rect.right();
+                gaps[k] = Some(gap);
+            }
+        }
+        // Gaps without a sign beside them are spaces most of the time.
+        let apart = |k: &usize| matches!(self.chars[k - 1], ' ' | SOFT);
+        let known = (1..gaps.len()).filter(apart).filter_map(|k| gaps[k]);
+        let mut known: Vec<f32> = known.collect();
+        known.sort_by(f32::total_cmp);
+        let usual = *known
+            .get(known.len() / 2)
+            .filter(|_| known.len() >= NARROW_GAPS)?;
+        let gap = |k: usize| gaps.get(k).copied().flatten();
+        let wide = |k: usize| gap(k).is_some_and(|gap| gap >= NARROW * usual);
+        let mut narrow = Text {
+            words: self.words.clone(),
+            ..Text::default()
+        };
+        let mut at = Vec::new();
+        let mut changed = false;
+        for (k, &c) in self.chars.iter().enumerate() {
+            if wide(k) && !apart(&k) {
+                narrow.space(' ');
+                at.push(k);
+                changed = true;
+            }
+            if self.stray.contains(&k) {
+                narrow.stray.push(narrow.chars.len());
+            }
+            let soft = c == SOFT && wide(k + 1);
+            if self.cuts.contains(&k) && !soft {
+                narrow.cuts.push(narrow.chars.len());
+            }
+            narrow.chars.push(if soft { ' ' } else { c });
+            narrow.from.push(self.from[k]);
+            at.push(k);
+            changed |= soft;
+        }
+        changed.then_some((narrow, at))
     }
 
     /// The characters in `range`, soft spaces left out.
@@ -494,14 +567,23 @@ fn lone_dash(word: &Word) -> bool {
     chars.next() == Some('-') && chars.next().is_none()
 }
 
-/// Whether two passes both read the sign where their pieces of a row
-/// overlap, as in `example.` `.org`.
-fn read_twice(a: &Word, b: &Word) -> bool {
-    let (last, first) = (
-        a.text.chars().last().map(clean),
-        b.text.chars().next().map(clean),
-    );
-    b.rect.x < a.rect.right() && last == first && last.is_some_and(|c| !c.is_alphanumeric())
+/// How many characters `b` starts with that end `a` too, as two passes both
+/// read what's where their pieces of a row overlap: `example.` `.org`,
+/// `10.200.0.` `.0.194`. A letter or digit by itself may well be there twice.
+fn read_twice(a: &Word, b: &Word) -> usize {
+    let overlap = a.rect.right() - b.rect.x;
+    if overlap <= 0.0 {
+        return 0;
+    }
+    let [a_text, b_text] = [a, b].map(|word| word.text.chars().map(clean).collect::<Vec<_>>());
+    let letters = overlap * a_text.len() as f32 / a.rect.width;
+    let same = |n: &usize| a_text.ends_with(&b_text[..*n]);
+    let there = |n: &usize| (letters - *n as f32).abs() <= 1.0;
+    let sign = |n: &usize| *n == 1 && !b_text[0].is_alphanumeric();
+    (1..=b_text.len())
+        .rev()
+        .find(|n| same(n) && (sign(n) || *n > 1 && there(n)))
+        .unwrap_or(0)
 }
 
 /// Whether `b` starts with a thin letter right where `a` ends (see `THIN`).
@@ -698,6 +780,9 @@ mod tests {
         // Two passes that both read the dot where their pieces overlap.
         let address = layout(&["lena@example."], 8.0, 30.0);
         let tld = shifted(layout(&[".org"], 8.0, 30.0), 12.0 * CHAR);
+        // And more of the text.
+        let address_start = layout(&["ip=10.200.0."], 8.0, 90.0);
+        let address_end = shifted(layout(&[".0.194", "ok"], 8.0, 90.0), 9.0 * CHAR);
         // A dot by itself, before letters that are all low.
         let name = layout(&["max@example"], 8.0, 60.0);
         let mut com = shifted(layout(&[".", "com"], 4.0, 60.0), 11.0 * CHAR + 4.0);
@@ -706,7 +791,17 @@ mod tests {
             word.rect.height = height;
         }
         let reading = Reading {
-            lines: vec![far, tld, end, com, address, name, start],
+            lines: vec![
+                far,
+                tld,
+                end,
+                com,
+                address,
+                name,
+                start,
+                address_end,
+                address_start,
+            ],
             ..Reading::default()
         };
         assert_eq!(
@@ -715,9 +810,59 @@ mod tests {
                 "KEY=sk_live_abc x",
                 "Saved",
                 "lena@example.org",
-                "max@example.com"
+                "max@example.com",
+                "ip=10.200.0.194 ok",
             ]
         );
+    }
+
+    #[test]
+    fn a_bullet_and_a_dot_are_a_colon() {
+        let line = spaced(&["pw•.", "5432•.5432", "•••.", "•.", "•.NET"]);
+        assert_eq!(text_of(&line), "pw: 5432:5432 •••. •. •.NET");
+    }
+
+    #[test]
+    fn a_narrow_fonts_spaces_are_spaces() {
+        let narrow = |words: &[&str]| {
+            let line = glued(words);
+            let text = Text::new(&[&line]);
+            let narrow = text.narrow();
+            narrow.map(|(text, _)| text.chars.iter().collect::<String>())
+        };
+        assert_eq!(
+            narrow(&["Password", "for", "our", "Mei:", "hunter2"]).as_deref(),
+            Some("Password for our Mei: hunter2")
+        );
+        // Too few gaps to tell
+        assert_eq!(narrow(&["Password:", "hunter2"]), None);
+        // The others are wider.
+        let mut line = spaced(&["on", "12:30:", "dana", "is", "here"]);
+        for word in &mut line.words[2..] {
+            word.rect.x -= 5.0;
+        }
+        assert!(Text::new(&[&line]).narrow().is_none());
+
+        let found = |words: &[&str]| -> Vec<String> {
+            let reading = Reading {
+                lines: vec![glued(words)],
+                ..Reading::default()
+            };
+            let found = detect(&reading, &WordList::default());
+            found.into_iter().map(|found| found.text).collect()
+        };
+        for (words, password) in [
+            (
+                "use RapidRiver5657 as the password for now",
+                "RapidRiver5657",
+            ),
+            ("Password for our Mei: hunter2-prod", "hunter2-prod"),
+            ("login is fatima / MightyMaple1114", "MightyMaple1114"),
+            ("for user sofia, pass _WNHjwf6EXrRMm", "_WNHjwf6EXrRMm"),
+        ] {
+            let words: Vec<&str> = words.split(' ').collect();
+            assert_eq!(found(&words), vec![password], "{words:?}");
+        }
     }
 
     #[test]
@@ -832,6 +977,59 @@ mod tests {
             texts(&detect_left(&reading(painted), &none, &short)),
             vec!["ordfish"]
         );
+    }
+
+    /// A rule that panics leaves a screenshot uncleaned, so no text may make
+    /// one do that. The pages are random, but the same in every run.
+    #[test]
+    fn no_text_makes_the_rules_panic() {
+        const PAGES: u64 = 100;
+        #[rustfmt::skip]
+        const PARTS: &[&str] = &[
+            "password", "Password for", "token", "API_KEY", "auth", "Basic", "secret (", "name", "value", "user",
+            "login", "define(", "mysql", "-p", "curl", "-u", "echo", "| passwd", "INSERT INTO users (", ") VALUES (",
+            "https://", "?sig=", "/reset-password/", "@", "a.example", "dana", "Winter2026!", "k2h8Qx9Tt", "hunter2",
+            "ZGFuYTpXaW50ZXIyMDI2IQ==", "BEGIN RSA PRIVATE KEY-----", "sk_live_", "eyJhbGciOi", "192.168.", "10.0",
+            "+44 20", "(212)", "555-0142", "4111 1111", "0", "7", "l", "é", "密码", "•", "—", "¯", "“", "\"", "'", "`",
+            "=", ":", ";", ",", ".", "-", "_", "/", "\\", "(", ")", "[", "{", "}", "<", ">", "$", "%", "#", "!", "*", "&", "|", " ",
+        ];
+        for page in 0..PAGES {
+            let mut state = page + 1;
+            let mut pick = |n: usize| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let mut lines = Vec::new();
+            for row in 0..pick(6) {
+                let mut x = [0.0, 0.0, 40.0, 200.0][pick(4)];
+                let y = row as f32 * [15.0, 15.0, 4.0][pick(3)];
+                let mut line = layout(&[], 0.0, y);
+                line.pass = [Pass::First, Pass::Second, Pass::Model][pick(3)];
+                for _ in 0..pick(10) {
+                    let text: String = (0..1 + pick(4)).map(|_| PARTS[pick(PARTS.len())]).collect();
+                    let mut word = shifted(layout(&[&text], 0.0, y), x).words.remove(0);
+                    word.rect.width *= [1.0, 1.0, 0.6][pick(3)];
+                    x = word.rect.right() + [-6.0, 0.0, 1.5, 3.0, 5.0, 8.0, 30.0][pick(7)];
+                    line.words.push(word);
+                }
+                lines.push(line);
+            }
+            let reading = Reading {
+                lines,
+                ..Reading::default()
+            };
+            println!("page {page}: {:?}", run_texts(&reading));
+            let own_words = WordList::new(["dana", "Quartz Labs"]);
+            let found = detect(&reading, &own_words);
+            assert!(
+                found
+                    .iter()
+                    .all(|found| !found.text.is_empty() && !found.rects.is_empty())
+            );
+            detect_left(&reading, &own_words, &found);
+        }
     }
 
     #[test]

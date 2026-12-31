@@ -11,6 +11,7 @@ use std::ops::Range;
 use super::between::QUOTES;
 use super::looks::{Shape, shape};
 use super::named::{PASSWORD, string};
+use super::number::space;
 use super::{Match, SOFT, Text};
 
 /// What a word for a password has in it, in several languages, and words that
@@ -48,6 +49,8 @@ const HINTS: &[&str] = &[
     "smtp", "sqlplus", "ssh", "ssid", "telnet", "token", "unlock", "user", "username", "users",
     "usuario", "utilisateur", "vault", "vnc", "vpn", "wifi", "wlan", "wpa", "zip",
 ];
+/// The shortest of them that may be the end of a word: `getconnection`.
+const PART: usize = 7;
 /// How many words before the value one is if it's next to it, and how far away
 /// it may be at all: a line of minified code is no sentence.
 const NEXT_TO: usize = 3;
@@ -56,7 +59,7 @@ const FAR: usize = 40;
 const SHORTEST: usize = 8;
 
 /// How much a word speaks of a password.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Hint {
     None,
     Weak,
@@ -152,32 +155,50 @@ fn hints(c: &[char]) -> Vec<(usize, Hint)> {
             let text: String = word.iter().collect::<String>().to_lowercase();
             // `password2`
             let text = text.trim_end_matches(|c: char| c.is_ascii_digit());
-            let is = |parts: &[&str], short: &[&str]| {
-                parts.iter().any(|part| text.contains(part)) || short.contains(&text)
-            };
             // `dana@example.com`
-            let host = c[start..].iter().take_while(|c| **c != ' ');
-            let address = start > 0 && c[start - 1] == '@' && host.clone().any(|c| *c == '.');
+            let mut host = c[start..].iter().take_while(|c| **c != ' ');
+            let user = matches!(c[..start], [.., name, '@'] if name.is_alphanumeric());
+            let address = user && host.any(|c| *c == '.');
             // `tool -u dana`
-            let user = start > 0 && c[start - 1] == '-' && text == "u";
+            let option = matches!(c[..start], [.., '-']) && c[start..].starts_with(&['u', ' ']);
             // `log in with`
             let next = c[start + word.len()..].iter().skip(1);
             let next: String = next.take_while(|c| c.is_alphabetic()).collect();
             let log_in = next == "in" && matches!(text, "log" | "logged" | "sign" | "signed");
-            let hint = if is(PASSWORDS, SHORT_PASSWORDS) {
-                Hint::Password
-            } else if is(LOGINS, SHORT_LOGINS) || log_in {
+            let around = if log_in {
                 Hint::Login
-            } else if address || user || HINTS.contains(&text) {
+            } else if address || option {
                 Hint::Weak
             } else {
                 Hint::None
             };
-            words.push((start, hint));
+            // `getConnection`, but not `MEEwPwYIKwYBBQUHAgEWM2h0`
+            let name = text.chars().all(char::is_alphabetic);
+            let humps = word.chunk_by(|a, b| !a.is_lowercase() || !b.is_uppercase());
+            let humps = humps.map(|hump| hump.iter().collect::<String>().to_lowercase());
+            let humps = humps.filter(|_| name).map(|hump| hint(&hump));
+            words.push((start, humps.fold(hint(text), Hint::max).max(around)));
         }
         start += word.len() + 1;
     }
     words
+}
+
+/// How much `word` speaks of a password by itself.
+fn hint(word: &str) -> Hint {
+    let is = |parts: &[&str], short: &[&str]| {
+        parts.iter().any(|part| word.contains(part)) || short.contains(&word)
+    };
+    let part = |hint: &&str| hint.len() >= PART && word.ends_with(*hint);
+    if is(PASSWORDS, SHORT_PASSWORDS) {
+        Hint::Password
+    } else if is(LOGINS, SHORT_LOGINS) {
+        Hint::Login
+    } else if HINTS.contains(&word) || HINTS.iter().any(part) {
+        Hint::Weak
+    } else {
+        Hint::None
+    }
 }
 
 /// The values on a line: what's between spaces or quotes, without the signs
@@ -194,6 +215,21 @@ fn values(c: &[char]) -> Vec<Value> {
             values.push(Value { chars, quoted });
         }
         start = end + 1;
+    }
+    // In quotes, the OCR may have put narrow spaces in it: `"Wi nter2026!"`.
+    let quotes: Vec<usize> = (0..c.len()).filter(|k| QUOTES.contains(c[*k])).collect();
+    for pair in quotes.windows(2).filter(|pair| c[pair[0]] == c[pair[1]]) {
+        let mut chars = pair[0] + 1..pair[1];
+        while chars.start < chars.end && space(c, chars.end - 1) {
+            chars.end -= 1;
+        }
+        let inside = &c[chars.clone()];
+        if chars.len() >= SHORTEST && inside.contains(&SOFT) && !inside.contains(&' ') {
+            values.push(Value {
+                chars,
+                quoted: true,
+            });
+        }
     }
     values
 }
@@ -255,7 +291,7 @@ fn after_name(c: &[char], part: Range<usize>) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::spaced;
+    use super::super::testing::{glued, spaced};
     use super::*;
 
     fn passwords(line: &str) -> Vec<String> {
@@ -285,6 +321,11 @@ mod tests {
             ("db.open('dana', 'Winter2026!')", "Winter2026!"),
             ("seal(user, \"Fjord30Meadow\");", "Fjord30Meadow"),
             ("jwt.sign(data, 'BlueFalcon77')", "BlueFalcon77"),
+            ("openConnection('dana', 'Winter2026!')", "Winter2026!"),
+            (
+                "connect(\"dana\", \"kW%3poJtuTdsF_oKDQ\")",
+                "kW%3poJtuTdsF_oKDQ",
+            ),
             ("db.connect('dana', 'kQ4xPz81Lm')", "kQ4xPz81Lm"),
             (
                 "expect(password).toBe('willow-canyon-63')",
@@ -307,6 +348,10 @@ mod tests {
         ] {
             assert_eq!(passwords(line), vec![password], "{line}");
         }
+        let line = glued(&["db.open(\"dana\",\"Wi", "nter2026!\")"]);
+        let text = Text::new(&[&line]);
+        let mut found = find(&text, &[]).into_iter();
+        assert!(found.any(|found| text.string(found.chars) == "Winter2026!"));
     }
 
     #[test]
@@ -353,6 +398,12 @@ mod tests {
             "key guifg=#87afaf guibg=#51aebe",
             "user=name%20with%20spaces&id=482913",
             "login took time=21ms, retry timeout=30sec",
+            "printf(\"user%5.2f\", x); server(\"Node%3d\")",
+            "MEEwPwYIKwYBBQUHAgEWM2h0 RG9jcy9SZXBvc2l0b3J5Lmh0bTAZ",
+            "Reconnects: DWORD, Lanman20Connects: DWORD",
+            "byte-u8-ref, byte-u8-set!",
+            "fortran90Loop start=\"\\@6<!if.\"",
+            "the key is JSCompiler_inline$jscomp$0",
             "key: \"MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIz==\"",
         ] {
             assert_eq!(passwords(line), Vec::<String>::new(), "{line}");

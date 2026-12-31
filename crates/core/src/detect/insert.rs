@@ -7,7 +7,7 @@ use std::ops::Range;
 use super::between::QUOTES;
 use super::looks::could_be;
 use super::named::{name_before, string};
-use super::{Hit, SOFT, Text};
+use super::{Hit, Match, SOFT, Text};
 
 pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
     let mut hits = Vec::new();
@@ -48,6 +48,17 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// The same for rows of text put together (see `wrap`).
+pub(super) fn in_text(text: &Text) -> Vec<Match> {
+    let hits = find(std::slice::from_ref(text)).into_iter();
+    let parts = hits.flat_map(|hit| {
+        hit.parts
+            .into_iter()
+            .map(move |(_, chars)| (hit.rule, chars))
+    });
+    parts.map(|(rule, chars)| Match { rule, chars }).collect()
 }
 
 /// The rule of each column of the `INSERT INTO users (name, password)` in
@@ -94,7 +105,16 @@ pub(super) fn list(c: &[char], k: usize) -> Option<(Vec<Range<usize>>, usize)> {
         match quote {
             Some(open) if ch == open => quote = None,
             Some(_) => {}
-            None if QUOTES.contains(ch) => quote = Some(ch),
+            // One with no other after it was misread: `"hunter2"'.toCharArray()`.
+            None if QUOTES.contains(ch) && c[end + 1..].contains(&ch) => {
+                quote = Some(ch);
+                // `"dana" "hunter2"`: the comma between them was lost.
+                let before = c[start..end].iter().rfind(|c| !gap(c));
+                if inner == 0 && before.is_some_and(|c| QUOTES.contains(*c)) {
+                    things.push(start..end);
+                    start = end;
+                }
+            }
             None if ch == '(' && end > open => inner += 1,
             None if ch == ')' && inner > 0 => {
                 inner -= 1;

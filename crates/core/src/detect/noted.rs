@@ -75,18 +75,19 @@ fn password_after(c: &[char], k: usize) -> Option<Range<usize>> {
     let text = string(c, &value);
     let last = value.end + 2 >= c.len();
     let long = text.len() >= 6;
+    let letter = text.starts_with(|c: char| c.is_ascii_alphabetic());
+    let number = text.ends_with(|c: char| c.is_ascii_digit());
 
-    // `dana@example.com / hunter2`
+    // `dana@example.com / hunter2`, `dana@example.com / willow-canyon-6`
     let account = last && long && ends_in_mail(&c[..k - usize::from(spaced)]);
-    if account && is_password(&text) && !text.contains(['/', '~']) {
+    let words = spaced && letter && number && (phrase(&text) || of_words(&text));
+    if account && (words || is_password(&text)) && !text.contains(['/', '~']) {
         return Some(value);
     }
 
     // `Wi-Fi: guest / willow-canyon-63`, `Login: dana / hunter2026`
     let label = |word: &&str| starts_with(c, word) && c.get(word.len()) == Some(&':');
-    let number = text.ends_with(|c: char| c.is_ascii_digit());
     if spaced && number && LABELS.iter().any(label) {
-        let letter = text.starts_with(|c: char| c.is_ascii_alphabetic());
         let word = letter && text.len() >= 8 && !text.contains(['/', '.']);
         if word || of_words(&text) {
             return Some(value);
@@ -173,6 +174,10 @@ mod tests {
             ("root / walnut.hazel.32", "walnut.hazel.32"),
             ("root:hunter2-prod", "hunter2-prod"),
             ("dana@example.com / hunter2", "hunter2"),
+            (
+                "Shop: dana@example.com / willow-canyon-6",
+                "willow-canyon-6",
+            ),
             ("[smtp.example.com]:587 dana@example.com:hunter2", "hunter2"),
         ] {
             assert_eq!(passwords(line), vec![password], "{line}");
@@ -196,6 +201,8 @@ mod tests {
             "Login: https://example.com:443/b2",
             "git clone git@example.com:billing2",
             "scp a.txt dana@example.com:backup2",
+            "dana@example.com / sales-team-berlin",
+            "dana@example.com / 2026-12-31",
         ] {
             assert_eq!(passwords(line), Vec::<String>::new(), "{line}");
         }

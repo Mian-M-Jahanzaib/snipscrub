@@ -8,11 +8,15 @@
 //! other is longer. So what's found this way adds to what the rules find in
 //! each row by itself, and a value only goes on in text that looks like the
 //! rest of one (see `carries_on`).
+//!
+//! Pieces of one row that the OCR read apart are put together as well, for
+//! the rules that go by what's around a value (docs/decisions/0020).
 
 use std::ops::Range;
 
 use super::{Hit, Match, SOFT, Text, WordList, in_run};
-use super::{card, command, email, ip, keys, link, login, looks, named, number, phone, word_list};
+use super::{card, command, email, insert, ip, keys, link, login, looks};
+use super::{named, near, number, phone, word_list};
 use crate::Rect;
 
 /// The next row is at most this far below, in line heights.
@@ -26,6 +30,9 @@ const FULL: f32 = 2.0;
 const AT_EDGE: f32 = 1.25;
 /// Letters of one case and digits in a row that are too many for a word.
 const LONG: usize = 16;
+/// Pieces of a row that the OCR read apart are at most this many letters from
+/// each other, where it lost a sign between them or the font is a wide one.
+const BESIDE: f32 = 6.0;
 /// Where this many other rows of the window end is its edge.
 const ROWS_AT_EDGE: usize = 2;
 /// What's left of a value on a row by itself, after a row that surely ends at
@@ -47,7 +54,15 @@ const WITH_SPACES: &[fn(&Text) -> Vec<Match>] = &[
     login::find,
     named::find,
     command::find,
+    insert::in_text,
     link::find,
+];
+/// Those of them that say that a value is a secret by where it is.
+const BY_PLACE: &[fn(&Text) -> Vec<Match>] = &[
+    command::find,
+    insert::in_text,
+    link::find,
+    named::find_given,
 ];
 
 /// How a row of text goes on in another.
@@ -68,6 +83,8 @@ struct Next {
 /// Which runs of text go on in which.
 pub(super) struct Wraps {
     next: Vec<Option<Next>>,
+    /// The run right of each on the same row, if it's near.
+    beside: Vec<Option<usize>>,
 }
 
 /// Rows put together.
@@ -87,10 +104,44 @@ struct Part {
 impl Wraps {
     pub fn new(texts: &[Text]) -> Self {
         let rows: Vec<Option<Row>> = texts.iter().map(Row::new).collect();
-        let next = (0..texts.len())
-            .map(|run| next(texts, &rows, run))
-            .collect();
-        Wraps { next }
+        let runs = 0..texts.len();
+        Wraps {
+            next: runs.clone().map(|run| next(texts, &rows, run)).collect(),
+            beside: runs.map(|run| beside(&rows, run)).collect(),
+        }
+    }
+
+    /// The text of every row that the OCR read in pieces.
+    fn pieces<'a>(&self, texts: &[Text<'a>]) -> Vec<Wrapped<'a>> {
+        let first = |run: &usize| !self.beside.contains(&Some(*run));
+        let first = (0..texts.len()).filter(first);
+        let rows = first.filter_map(|run| {
+            let mut row = Wrapped::new(texts, run);
+            let mut beside = self.beside[run];
+            while let Some(run) = beside {
+                row.text.space(' ');
+                row.add(texts, run, false);
+                beside = self.beside[run];
+            }
+            (row.rows.len() > 1).then_some(row)
+        });
+        rows.collect()
+    }
+
+    /// The text of `run` after the pieces of its row before it, if there are.
+    pub fn up_to<'a>(&self, texts: &[Text<'a>], run: usize) -> Option<Text<'a>> {
+        let before = |run: usize| self.beside.iter().position(|next| *next == Some(run));
+        let mut row = vec![run];
+        while let Some(piece) = before(row[row.len() - 1]) {
+            row.push(piece);
+        }
+        let first = row.pop().filter(|_| !row.is_empty())?;
+        let mut line = Wrapped::new(texts, first);
+        for piece in row.into_iter().rev() {
+            line.text.space(' ');
+            line.add(texts, piece, false);
+        }
+        Some(line.text)
     }
 
     /// The text of `run` and the rows it goes on in, if it was broken inside
@@ -307,12 +358,24 @@ pub(super) fn find(texts: &[Text], wraps: &Wraps, alone: &[Hit], own_words: &Wor
             line.text.space(' ');
             line.add(texts, next.run, false);
             let found = WITH_SPACES.iter().flat_map(|find| find(&line.text));
-            let found = found.chain(own_words.find(&line.text));
+            let found: Vec<Match> = found.collect();
+            hits.extend(by_looks(&line, &found, alone));
+            let found = found.into_iter().chain(own_words.find(&line.text));
             hits.extend(found.filter_map(|found| spaced_hit(&line, found, alone)));
             if !next.inside {
                 hits.extend(rest_of_key(texts, run, next.run, alone));
             }
         }
+    }
+    for line in wraps.pieces(texts) {
+        let found = BY_PLACE.iter().flat_map(|find| find(&line.text));
+        let found: Vec<Match> = found.collect();
+        hits.extend(by_looks(&line, &found, alone));
+        hits.extend(
+            found
+                .into_iter()
+                .filter_map(|found| spaced_hit(&line, found, alone)),
+        );
     }
     hits
 }
@@ -324,8 +387,7 @@ fn hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
     let mut range = found.chars;
     let wraps = |range: &Range<usize>| line.parts(range).len() > 1;
     if by_name(rule) {
-        let named = named::has_name(&line.text.chars, range.start)
-            || command::gives(&line.text, range.start);
+        let named = given(&line.text, range.start);
         let first = line.first(&range);
         let signs = first.ends_with(':') || !first.contains(char::is_alphanumeric);
         if wraps(&range) && signs {
@@ -372,13 +434,27 @@ fn spaced_hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
     let one = match rule {
         phone::RULE | card::RULE => wraps && one_value(line, &range, rule, alone),
         word_list::OWN_WORD | login::CONNECTION => true,
-        // `the password is` `correct-horse-9`
+        // `the password is` `correct-horse-9`, `login("dana",` `"hunter2")`
         _ => {
-            let named = by_name(rule) && named::has_name(&line.text.chars, range.start);
+            let named = by_name(rule) && given(&line.text, range.start);
             !wraps && named && made_up(line, &range)
         }
     };
     one.then(|| line.hit(rule, &range))
+}
+
+/// The passwords in one of two rows that only their looks and what the other
+/// says give away: `I set your new password to` `Winter2026!`. `found` is what
+/// the rules know in the two, and `alone` in each by itself.
+fn by_looks(line: &Wrapped, found: &[Match], alone: &[Hit]) -> Vec<Hit> {
+    let known = |run: usize, chars: &Range<usize>| {
+        let mut parts = alone.iter().flat_map(|hit| &hit.parts);
+        parts.any(|(r, c)| *r == run && c.start < chars.end && chars.start < c.end)
+    };
+    let found = near::find(&line.text, found).into_iter();
+    let hits = found.map(|found| line.hit(found.rule, &found.chars));
+    hits.filter(|hit| matches!(&hit.parts[..], [(run, chars)] if !known(*run, chars)))
+        .collect()
 }
 
 /// More of the key that ends the row `run`, alone in the `next` one: the row
@@ -422,12 +498,20 @@ pub(super) fn named_above(texts: &[Text], hit: &Hit) -> bool {
     by_name(hit.rule) && !before.iter().any(|c| c.is_alphanumeric())
 }
 
+/// Whether something says that a secret starts at `start`: its name, a
+/// command, a link, or a column's name in SQL.
+fn given(text: &Text, start: usize) -> bool {
+    let says = |find: &fn(&Text) -> Vec<Match>| find(text).iter().any(|m| m.chars.start == start);
+    named::has_name(&text.chars, start) || BY_PLACE.iter().any(says)
+}
+
 /// Whether the value in `range` has a digit or an odd sign in it, and isn't
 /// code. After a name in the row above, a word is most often the next line's.
 fn made_up(line: &Wrapped, range: &Range<usize>) -> bool {
     let value = line.text.string(range.clone());
     let sign = |c: char| c.is_ascii_digit() || looks::is_odd(c);
-    value.contains(sign) && !value.contains(OPENING)
+    let prompt = looks::starts_with_prompt(&line.text.chars[range.start..]);
+    value.contains(sign) && !value.contains(OPENING) && !prompt
 }
 
 /// Whether what `rule` found in `range` is one address or number, and not two
@@ -552,6 +636,19 @@ impl Row {
             letter: width / letters.max(1) as f32,
         })
     }
+}
+
+/// The nearest run right of `run` on the same row, if it's near.
+fn beside(rows: &[Option<Row>], run: usize) -> Option<usize> {
+    let row = rows[run].as_ref()?;
+    let gaps = rows.iter().enumerate().filter_map(|(i, other)| {
+        let other = other.as_ref()?;
+        let gap = other.rect.x - row.rect.right();
+        let near = gap >= 0.0 && gap <= BESIDE * row.letter.min(other.letter);
+        (near && same_row(&row.rect, &other.rect)).then_some((i, gap))
+    });
+    let nearest = gaps.min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(nearest.0)
 }
 
 /// The run that `run` goes on in, if it can have been broken where it ends.
@@ -702,6 +799,97 @@ mod tests {
                     &value[k..]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn what_one_row_says_counts_in_the_next() {
+        let hex = "3f7a9b2c4d5e6f70".repeat(2);
+        for (first, second, value) in [
+            (
+                "DriverManager.getConnection(url,",
+                "\"mei\", \"hunter2-prod\");",
+                "hunter2-prod",
+            ),
+            (
+                "INSERT INTO users (name, password) VALUES ('mei',",
+                "'hunter2-prod');",
+                "hunter2-prod",
+            ),
+            (
+                "https://a.example/b.pdf?X-Amz-Expires=3600&X-Amz-",
+                &format!("Signature={hex}"),
+                &hex,
+            ),
+            (
+                "https://a.example/login/callback?",
+                &format!("code={hex}&state=blue"),
+                &hex,
+            ),
+            // The OCR lost the comma.
+            (
+                "auth = HTTPBasicAuth(\"mei\"",
+                "\"hunter2-prod\")",
+                "hunter2-prod",
+            ),
+            // Nothing but their looks gives these away.
+            (
+                "I have set your new password for the server to",
+                "Winter2026! this morning",
+                "Winter2026!",
+            ),
+            (
+                "S3cure!Pass is what you have to use for the",
+                "server, not the old one",
+                "S3cure!Pass",
+            ),
+        ] {
+            assert_eq!(found(rows(&[first, second])), vec![value], "{first}");
+            // The same on one row, which the OCR read in two pieces
+            let beside = vec![at(0, 0, first), at(first.len() + 3, 0, second)];
+            if !first.ends_with(['-', '?']) {
+                assert_eq!(found(beside), vec![value], "{first}");
+            }
+        }
+        let far = vec![at(0, 0, "Server"), at(20, 0, "Winter2026!")];
+        assert_eq!(found(far), Vec::<String>::new());
+        for (first, second) in [
+            ("dana@srv1:~$ sudo passwd", "dana@srv1:~$ exit"),
+            (
+                "a text about nothing at all, or about",
+                "Winter2026! as a name",
+            ),
+        ] {
+            assert_eq!(found(rows(&[first, second])), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn pieces_of_a_row_say_what_a_value_is() {
+        for (pieces, value) in [
+            (
+                &[(0, "{ name: DB_PASSWORD, value:"), (30, "\"Winter2026\" }")][..],
+                "Winter2026",
+            ),
+            (
+                &[(0, "\"auth\":"), (10, "\"ZGFuYTpXaW50ZXIyMDI2IQ==\",")],
+                "ZGFuYTpXaW50ZXIyMDI2IQ==",
+            ),
+            (
+                &[(0, "define ("), (11, "'AUTH_KEY',"), (32, "'k2h8<Qx9]Tt'")],
+                "k2h8<Qx9]Tt",
+            ),
+            (
+                &[
+                    (0, "$ curl"),
+                    (9, "-u dana:Winter2026"),
+                    (30, "https://a.example"),
+                ],
+                "Winter2026",
+            ),
+        ] {
+            let row = pieces.iter().map(|(column, text)| at(*column, 0, text));
+            assert_eq!(found(row.collect()), vec![value], "{pieces:?}");
         }
     }
 

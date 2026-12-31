@@ -3,26 +3,34 @@
 
 use std::ops::Range;
 
-use super::keys::word_at;
-use super::looks::{in_name, is_odd, is_password, of_words};
+use super::keys::{code_at, word_at};
+use super::looks::{in_name, is_odd, is_password, kinds, no_words, of_words};
 use super::number::{self, space, words_before};
 use super::{SOFT, THIN};
 
 pub(super) const QUOTES: &str = "\"'`";
+/// No password is shorter than this.
+const SHORT: usize = 4;
 /// The longest note in brackets after a name: `Password (temporary):`.
 const NOTE: usize = 24;
 /// The most words between a name and its value in a sentence, what the first
 /// of them can be, and those that say a value was changed `to` another.
 const SENTENCE: usize = 8;
 #[rustfmt::skip]
-const LEADS: &[&str] = &[
-    "at", "for", "from", "has", "in", "now", "of", "on", "to", "was",
+pub(super) const LEADS: &[&str] = &[
+    "at", "for", "from", "has", "in", "now", "of", "on", "should", "to", "was", "will",
     // The same in other languages
     "da", "de", "del", "di", "do", "du", "för", "für", "na", "para", "per", "pour", "van", "voor",
 ];
-/// The word `is` in several languages.
+/// The words `is` and `was` in several languages, and the `be` of `should be`.
 const IS: &[&str] = &[
-    "is", "ist", "lautet", "est", "es", "é", "è", "je", "är", "er",
+    "is", "was", "be", "ist", "war", "lautet", "est", "était", "es", "era", "é", "è", "je", "är",
+    "er",
+];
+/// What may come between one of them and the value: `is now ...`.
+#[rustfmt::skip]
+const STILL: &[&str] = &[
+    "now", "still", "currently", "jetzt", "noch", "ahora", "maintenant",
 ];
 const CHANGES: &[&str] = &[
     "change", "changed", "changing", "reset", "set", "setting", "update", "updated",
@@ -58,6 +66,10 @@ pub(super) fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize,
     while at(k).is_some_and(|c| QUOTES.contains(c) || matches!(c, ']' | ')' | '*')) {
         k += 1;
     }
+    // `"Bearer" ,`
+    if k > end && space(c, k) && at(k + 1) == Some(',') {
+        k += 1;
+    }
     // `char password[] = "..."`, `char password[32] = "..."`
     if at(k) == Some('[') {
         let len = c[k + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
@@ -89,7 +101,8 @@ pub(super) fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize,
     {
         return Some((k + end + 1, Sign::Set, false));
     }
-    let further = paired(c, k)
+    let further = misread_colon(c, k)
+        .or_else(|| paired(c, k))
         .or_else(|| otherwise(c, k))
         .or_else(|| after_note(c, k))
         .or_else(|| after_arrow(c, k));
@@ -161,10 +174,19 @@ fn is_pair(c: &[char], name: usize, start: usize) -> bool {
     quoted && opens && matches!(after, Some(')' | '}'))
 }
 
+/// Where the digits at the end of `c` start, if a `:` at `k` before them was
+/// read as a dot: `Passcode.865432`.
+fn misread_colon(c: &[char], k: usize) -> Option<(usize, Sign, bool)> {
+    let start = k + 1 + usize::from(space(c, k + 1));
+    let digits = c.get(start..)?;
+    let code = digits.len() >= 4 && digits.iter().all(char::is_ascii_digit);
+    (c[k] == '.' && code).then_some((start, Sign::Set, false))
+}
+
 /// Where the value is if a name is one itself, as in `name="password"
 /// value="..."` and `"name": "DB_PASSWORD", "value": "..."`. `k` is where the
 /// name and its quotes end.
-fn paired(c: &[char], k: usize) -> Option<(usize, Sign, bool)> {
+pub(super) fn paired(c: &[char], k: usize) -> Option<(usize, Sign, bool)> {
     let gap = |c: &&char| QUOTES.contains(**c) || matches!(**c, ',' | ' ' | SOFT);
     let start = k + c[k..].iter().take_while(gap).count();
     let found = after_value_word(c, start).filter(|_| start > k)?;
@@ -225,6 +247,7 @@ fn in_sentence(c: &[char], name: usize, k: usize) -> Option<(usize, Sign, bool)>
     let is_change = |word: &str| CHANGES.contains(&word);
     let before = words_before(c, name, 4);
     let mut changed = before.iter().any(|word| is_change(word));
+    let mut said = false;
     let mut end = k;
     for n in 0..SENTENCE {
         let start = end
@@ -236,7 +259,8 @@ fn in_sentence(c: &[char], name: usize, k: usize) -> Option<(usize, Sign, bool)>
         end = start + len.count();
         let word: String = c[start..end].iter().collect::<String>().to_lowercase();
         let bare = word.trim_end_matches([':', '=']);
-        let is = IS.contains(&bare);
+        let is = IS.contains(&bare) || said && STILL.contains(&bare);
+        said = is;
         let leads = is || LEADS.contains(&bare) || is_change(bare);
         if word.is_empty() || n == 0 && !leads {
             return None;
@@ -253,7 +277,9 @@ fn in_sentence(c: &[char], name: usize, k: usize) -> Option<(usize, Sign, bool)>
             // `the password for staging is meadow-cobalt-17`
             let digit = (is || signs) && text.ends_with(|c: char| c.is_ascii_digit());
             let words = digit && of_words(&text);
-            if opens && !text.contains(' ') && (set || words || is_password(&text)) {
+            // `letmein 2026`, an `_` read as a space
+            let one = !text.contains(' ') || digit && text.matches(' ').count() == 1;
+            if opens && one && (set || words || is_password(&text)) {
                 let sign = if quoted { Sign::Set } else { Sign::Is };
                 return Some((start, sign, quoted));
             }
@@ -312,9 +338,16 @@ pub(super) fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
 /// `getenv('DB_PASSWORD', ...)`.
 pub(super) fn sets(c: &[char], name: usize) -> bool {
     let before = c[..name].iter().rev().skip_while(|c| in_name(**c));
+    // `'SECURE AUTH-KEY'`, its `_` misread
+    let gap = |c: &&char| matches!(**c, ' ' | SOFT | '-');
+    let words = |c: &&char| in_name(**c) || gap(c);
+    let quoted = before.clone().find(|c| !words(c));
+    let words = quoted.is_some_and(|c| QUOTES.contains(*c));
+    let before = before.skip_while(|c| words && (in_name(**c) || gap(c)));
     let call: String = before
         .skip_while(|c| QUOTES.contains(**c) || matches!(**c, ' ' | SOFT))
         .skip_while(|c| **c == '(')
+        .skip_while(|c| matches!(**c, ' ' | SOFT))
         .take_while(|c| in_name(**c) || **c == SOFT)
         .filter(|c| **c != SOFT)
         .map(char::to_ascii_lowercase)
@@ -332,18 +365,30 @@ fn after_type(c: &[char], from: usize) -> Option<(usize, Sign, bool)> {
     typed.then(|| after_signs(c, end))
 }
 
+/// Whether the text at `k`, after a soft space, is more of the password that
+/// started at `from` in a sentence: `LuckyTi` `ger6837!`.
+fn more_at(c: &[char], from: usize, k: usize) -> bool {
+    let begun = |c: &char| c.is_uppercase() || c.is_ascii_digit();
+    let piece = c[k..].iter().take_while(|c| !matches!(**c, ' ' | SOFT));
+    let named = piece.clone().any(|c| matches!(c, ':' | '='));
+    c[from..k].iter().any(begun) && !named && code_at(c, k, "")
+}
+
 /// The value starting at `from`. In quotes it ends at the closing one,
 /// otherwise at a space, a `;` or a closing tag. A soft space ends it before
-/// an ordinary word (see `keys`), and always in a sentence.
+/// an ordinary word (see `keys`), and in a sentence before anything but more
+/// of a password: `LuckyTi` `ger6837!`.
 pub(super) fn value(c: &[char], from: usize, quoted: bool, sign: Sign) -> Range<usize> {
     let from = from.min(c.len());
     let rest = &c[from..];
     if quoted {
-        // One of another kind before a letter is part of the value.
+        // One of another kind before a letter is part of the value, and so is
+        // one after a backslash.
         let open = from.checked_sub(1).map(|k| c[k]);
         let quote = |k: &usize| QUOTES.contains(rest[*k]);
         let inside = |k: &usize| {
-            Some(rest[*k]) != open && rest.get(k + 1).is_some_and(|c| c.is_alphanumeric())
+            let letter = rest.get(k + 1).is_some_and(|c| c.is_alphanumeric());
+            letter && (Some(rest[*k]) != open || *k > 0 && rest[k - 1] == '\\')
         };
         let mut quotes = (0..rest.len()).filter(quote);
         let close = quotes
@@ -357,11 +402,28 @@ pub(super) fn value(c: &[char], from: usize, quoted: bool, sign: Sign) -> Range<
     let mut end = from;
     while let Some(&ch) = c.get(end) {
         let tag = ch == '<' && c.get(end + 1) == Some(&'/');
-        let soft_end = ch == SOFT && (sentence || word_at(c, end + 1));
+        let soft_end = ch == SOFT
+            && if sentence {
+                !more_at(c, from, end + 1)
+            } else {
+                word_at(c, end + 1)
+            };
         if ch == ' ' || ch == ';' || tag || soft_end {
             break;
         }
         end += 1;
+    }
+    // Or in the middle of one: `PASSWORD=Z6 SfoFF2i+53w7CGd`, or in a sentence
+    // after a `!`: `pass ! 9+BLCPENPCS`.
+    let short = sign == Sign::Env && (1..SHORT).contains(&(end - from));
+    let lone = sentence && end == from + 1 && c[from] == '!';
+    if (short || lone) && space(c, end) {
+        let more = c[end + 1..].iter().take_while(|c| **c != ' ');
+        let text: String = more.clone().collect();
+        let made_up = lone && text.len() >= 6 && !text.contains(['.', '(', '/']);
+        if kinds(&text) >= 3 && (made_up || no_words(&text)) && !text.contains('=') {
+            return from..end + 1 + more.count();
+        }
     }
     // An `_` read as a space, or spaces around a sign, before the digits a
     // password ends in: `letmein 2026`, `Qw3rty ! 2026`.

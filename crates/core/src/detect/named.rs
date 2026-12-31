@@ -8,16 +8,18 @@
 
 use std::ops::Range;
 
-use super::between::{QUOTES, Sign, after_signs, after_value_word, sets, value, value_start};
-use super::keys::look_alike;
+use super::between::{
+    LEADS, QUOTES, Sign, after_signs, after_value_word, paired, sets, value, value_start,
+};
+use super::keys::{look_alike, word_at};
 use super::looks::{
     code, from_base64, in_name, in_words, is_odd, is_option, is_password, is_plain, is_uuid, kinds,
     looks_random, no_words, odd_capitals, odd_letters, of_words, pair, passphrase, phrase, place,
-    stands_in, stands_out,
+    stands_in, stands_out, starts_with_prompt,
 };
 use super::noted::LOGIN_WORDS;
 use super::number::{space, words_before};
-use super::{Hit, Match, SOFT, Text, WordList, Wraps};
+use super::{Hit, Match, SOFT, THIN, Text, WordList, Wraps};
 use crate::Rect;
 
 pub(super) const PASSWORD: &str = "password";
@@ -182,6 +184,10 @@ const NEAR: usize = 8;
 /// The most characters between a name and its value: a sentence may have
 /// words there.
 const SIGNS: usize = 64;
+/// The most words after a name with who or what it's for.
+const LABEL_WORDS: usize = 5;
+/// The most signs and spaces between `auth` and a login in base64.
+const LOGIN_SIGNS: usize = 8;
 /// How far to the right of a name its value may be, in line heights, when
 /// the OCR read them apart.
 const RIGHT: f32 = 20.0;
@@ -190,6 +196,7 @@ const RIGHT: f32 = 20.0;
 const BELOW: f32 = 1.8;
 const ALIGN: f32 = 1.0;
 const IN_BOX: f32 = 1.6;
+const LISTED: f32 = 8.0;
 
 /// Names and values in one run of text.
 pub(super) fn find(text: &Text) -> Vec<Match> {
@@ -230,16 +237,36 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     found
 }
 
+/// The same in a row that the OCR read in pieces, where only what a call or a
+/// list gives a name is sure enough: `{ name: DB_PASSWORD, value: "..." }`,
+/// `define('AUTH_KEY', '...')`, a login in base64.
+pub(super) fn find_given(text: &Text) -> Vec<Match> {
+    let c = &text.chars;
+    let given = |end: usize| {
+        let (_, name) = name_before(c, end)?;
+        let quotes = c[end..].iter().take_while(|c| QUOTES.contains(**c)).count();
+        let given = sets(c, name) || paired(c, end + quotes).is_some();
+        given.then(|| named_at(c, end)).flatten()
+    };
+    let found = (1..=c.len()).filter_map(|end| given(end).or_else(|| encoded_login(c, end)));
+    found.map(|(rule, chars)| Match { rule, chars }).collect()
+}
+
 /// Names that end one run of text and whose value starts another: to the
 /// right on the same row, where the OCR lost what's between them, or on the
 /// line below, where the text wraps or a form puts it.
 pub(super) fn find_apart(texts: &[Text], wraps: &Wraps) -> Vec<Hit> {
     let boxes: Vec<Option<Rect>> = texts.iter().map(Text::bounds).collect();
     let mut hits = Vec::new();
-    for (text, name_box) in texts.iter().zip(&boxes) {
-        let (Some(name), Some(name_box)) = (ends_in_name(&text.chars), name_box) else {
+    for (run, (text, name_box)) in texts.iter().zip(&boxes).enumerate() {
+        let (Some(mut name), Some(name_box)) = (ends_in_name(&text.chars), name_box) else {
             continue;
         };
+        // `define(` may be a piece by itself, before `'AUTH_KEY',`.
+        let row = wraps.up_to(texts, run).filter(|_| name.listed);
+        if let Some(whole) = row.and_then(|row| ends_in_name(&row.chars)) {
+            name = whole;
+        }
         let nearest = |far: &dyn Fn(&Rect, &Text) -> Option<f32>| {
             boxes
                 .iter()
@@ -328,7 +355,10 @@ fn line_below(a: &Rect, b: &Rect, text: &Text) -> Option<f32> {
     // What's in quotes is code, and further right it's part of something else.
     let quoted = text.chars.first().is_some_and(|c| QUOTES.contains(*c));
     let right = if quoted { ALIGN } else { IN_BOX };
-    (near && indent > -ALIGN * height && indent < right * height).then_some(gap)
+    // `value: ...` starts where the `name:` before the name does.
+    let listed = after_value_word(&text.chars, 0).is_some();
+    let left = if listed { LISTED } else { ALIGN };
+    (near && indent > -left * height && indent < right * height).then_some(gap)
 }
 
 /// A name that ends a run of text.
@@ -362,8 +392,8 @@ fn ends_in_name(c: &[char]) -> Option<Name> {
     let signs = c.iter().rev().take_while(is_sign).count();
     let mut end = c.len() - signs;
     let signed = c[end..].iter().any(|c| matches!(c, ':' | '='));
-    // `secret_access_key (staging):`
-    if signed && c[..end].last() == Some(&')') {
+    // `secret_access_key (staging):`, `password (temporary)`
+    if c[..end].last() == Some(&')') {
         end = c[..end].iter().rposition(|&c| c == '(')?;
         end -= usize::from(end > 0 && space(c, end - 1));
     }
@@ -374,7 +404,16 @@ fn ends_in_name(c: &[char]) -> Option<Name> {
         let alone = before.is_none_or(|c| !in_name(*c));
         return (signed || !pass || !alone).then_some(Name {
             rule: Some(rule),
-            signed,
+            // `define('DB_PASSWORD'`, its comma lost
+            signed: signed || end < c.len() && sets(c, name),
+            listed: false,
+        });
+    }
+    // `password for Grace:`
+    if signed && let Some(rule) = label_for(c, end) {
+        return Some(Name {
+            rule: Some(rule),
+            signed: false,
             listed: false,
         });
     }
@@ -387,6 +426,21 @@ fn ends_in_name(c: &[char]) -> Option<Name> {
     })
 }
 
+/// The rule of the name that `c[..end]` ends in with who or what it's for:
+/// `password for Grace`, `passwort für das WLAN`.
+fn label_for(c: &[char], end: usize) -> Option<&'static str> {
+    let mut end = end;
+    for _ in 0..LABEL_WORDS {
+        let start = c[..end].iter().rposition(|c| matches!(*c, ' ' | SOFT))? + 1;
+        let word = string(c, &(start..end)).to_lowercase();
+        end = start - 1;
+        if LEADS.contains(&word.as_str()) {
+            return name_before(c, end).map(|(rule, _)| rule);
+        }
+    }
+    None
+}
+
 /// The value `text` starts with, if it's likely that of the `name` in another
 /// run.
 fn starts_with_value(name: &Name, text: &Text) -> Option<Range<usize>> {
@@ -397,6 +451,10 @@ fn starts_with_value(name: &Name, text: &Text) -> Option<Range<usize>> {
     let read = c.first() == Some(&'.') || c.first() == Some(&'-') && quote;
     let misread = read && space(c, 1);
     let (start, sign, quoted) = after_signs(c, if misread { 2 } else { 0 });
+    // After `sudo passwd`, a terminal asks or goes on.
+    if starts_with_prompt(c) {
+        return None;
+    }
     // `- name: DB_PASSWORD` and then `value: ...`
     if let Some((from, quoted)) = after_value_word(c, start) {
         let value = value(c, from, quoted, Sign::Set);
@@ -414,9 +472,24 @@ fn starts_with_value(name: &Name, text: &Text) -> Option<Range<usize>> {
     } else {
         Sign::Space
     };
-    // `1144 Egnt+NovW3g IXI Pvkz`: the OCR put spaces in a key.
-    if c.contains(&SOFT) && !c.contains(&' ') && looks_random(&string(c, &(start..c.len()))) {
-        return Some(start..c.len());
+    // `API key` below `Password` names what's below it, and `'NONCE_KEY',`
+    // below another what's after it.
+    let last = c.iter().rposition(|c| c.is_alphanumeric())?;
+    let all = &c[start.min(last)..=last];
+    let constant = all.iter().all(|c| c.is_uppercase() || *c == '_');
+    if name_before(c, last + 1).is_some_and(|(_, name)| name <= start || constant) {
+        return None;
+    }
+    // `1144 Egnt+NovW3g IXI Pvkz`, `Rapi dFa1 con5834*`: the OCR put spaces
+    // in it. A thin letter it starts with may be a piece too: `1 etmein_2026`.
+    if c.contains(&SOFT) && !c.contains(&' ') {
+        let all = string(c, &(start..c.len()));
+        let thin = c.get(start).is_some_and(|c| THIN.contains(c)) && space(c, start + 1);
+        let from = start + if thin { 2 } else { 0 };
+        let words = (from..c.len()).any(|k| c[k] == SOFT && word_at(c, k + 1));
+        if looks_random(&all) || !quoted && !words && rule == PASSWORD && is_password(&all) {
+            return Some(start..c.len());
+        }
     }
     let unopened = (!quoted).then(|| closing_quote(&c[start..])).flatten();
     let value = match unopened {
@@ -487,14 +560,14 @@ fn named_at(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
     if title || passes(c, name..end, &value) {
         return None;
     }
-    if c[name..end]
-        .iter()
-        .take(3)
-        .map(char::to_ascii_lowercase)
-        .eq("pin".chars())
-    {
-        let pin = matches!(text.len(), 4..=8) && text.chars().all(|c| c.is_ascii_digit());
-        return (pin && sign != Sign::Space).then_some((rule, value));
+    // `PIN: 4829`, `SIM PIN 4829`, `passcode 482913`, but not `pin 1024`, which
+    // may be one of a chip
+    let digits = matches!(text.len(), 4..=8) && text.chars().all(|c| c.is_ascii_digit());
+    let word = &c[name..end];
+    let code = word.starts_with(&['P', 'I', 'N']) || starts_with(word, "passcode");
+    let digits = digits && (sign != Sign::Space || ends_run && code);
+    if starts_with(word, "pin") || digits && code {
+        return digits.then_some((rule, value));
     }
     let named = !names_itself(c, name..end, &text) && !of_assembly(c, end);
     (named && likely(rule, &text, sign, quoted, line)).then_some((rule, value))
@@ -586,18 +659,22 @@ fn in_link(c: &[char], name: usize, value: Range<usize>) -> Range<usize> {
 /// The login in base64 after the `auth` that ends at `end`, as Docker and npm
 /// keep it (`"auth": "ZGFuYT..."`), or after `Authorization: Basic`.
 fn encoded_login(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
-    let name = word_before(c, end, "auth").or_else(|| word_before(c, end, "basic"))?;
-    if c.get(end).is_some_and(|c| c.is_alphanumeric()) {
+    word_before(c, end, "auth").or_else(|| word_before(c, end, "basic"))?;
+    // The OCR may misread the signs between, or read some twice:
+    // `"auth".• "ZGFu..."`, `"auth": '"ZGFu..."`.
+    let signs = c[end..].iter().take_while(|c| !c.is_alphanumeric()).count();
+    let start = end + signs;
+    if !(1..=LOGIN_SIGNS).contains(&signs) || start == c.len() {
         return None;
     }
-    let (start, sign, quoted) = value_start(c, name, end)?;
-    let value = value(c, start, quoted, sign);
+    let value = value(c, start, QUOTES.contains(c[start - 1]), Sign::Set);
     let login = from_base64(&string(c, &value));
     let printable = login.iter().filter(|b| matches!(b, b' '..=b'~')).count();
     let colon = login.iter().position(|b| *b == b':').unwrap_or_default();
-    // A character or two may be misread.
+    // A character or two may be misread, that of the `:` too.
     let whole = login.len() >= 8 && printable * 10 >= login.len() * 8;
-    (whole && colon > 0).then_some((SECRET, value))
+    let most = login.len() >= 12 && printable + 1 == login.len();
+    (whole && colon > 0 || most).then_some((SECRET, value))
 }
 
 /// The value before the name that ends at `end`: `use ... as the password`,
@@ -657,7 +734,7 @@ fn names_itself(c: &[char], name: Range<usize>, value: &str) -> bool {
     let letters = |c: &char| c.is_alphanumeric().then(|| c.to_ascii_lowercase());
     let word = value.trim_end_matches(|c: char| c.is_ascii_digit());
     let word = word.to_ascii_lowercase();
-    let named = |of: &str| word.ends_with(of) && starts_with(&c[name.end - of.len()..], of);
+    let named = |of: &str| word.ends_with(of) && ends_with(&c[..name.end], of);
     let numbered = word.len() < value.len() && in_words(value) == word.len();
     if numbered && (named("key") || named("token")) {
         return true;
@@ -672,14 +749,19 @@ fn names_itself(c: &[char], name: Range<usize>, value: &str) -> bool {
 /// Whether the name that ends at `end` is `PublicKeyToken`, which .NET shows
 /// after a library's name and is the same for everyone.
 fn of_assembly(c: &[char], end: usize) -> bool {
-    let name = "publickeytoken";
-    end >= name.len() && starts_with(&c[end - name.len()..], name)
+    ends_with(&c[..end], "publickeytoken")
 }
 
 /// Whether `c` starts with `word`, in small letters or capitals.
 pub(super) fn starts_with(c: &[char], word: &str) -> bool {
     let start = c.iter().take(word.len());
     start.map(char::to_ascii_lowercase).eq(word.chars())
+}
+
+/// Whether `c` ends with `word`, in small letters or capitals.
+fn ends_with(c: &[char], word: &str) -> bool {
+    let end = c.iter().rev().take(word.len());
+    end.map(char::to_ascii_lowercase).eq(word.chars().rev())
 }
 
 pub(super) fn string(c: &[char], range: &Range<usize>) -> String {
@@ -865,7 +947,7 @@ pub(super) fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bo
 #[cfg(test)]
 mod tests {
     use super::super::detect;
-    use super::super::testing::{glued, key, layout, lowered, shifted, spaced};
+    use super::super::testing::{CHAR, glued, key, layout, lowered, shifted, spaced};
     use super::*;
     use crate::{Line, Reading};
 
@@ -934,6 +1016,10 @@ mod tests {
             ("dana@srv1:~$ login --password swordfish", "swordfish"),
             ("PIN and passcode: 482913", "482913"),
             ("Passcode: IshCPH", "IshCPH"),
+            ("pw: Monkey12", "Monkey12"),
+            ("pw: Mytoken4", "Mytoken4"),
+            ("Passcode: mjvPIvtUcl", "mjvPIvtUcl"),
+            ("AUTH_KEY=\"<I+YKY]rL_kE*q9?\"", "<I+YKY]rL_kE*q9?"),
             ("Meeting password: dvtnaiuW", "dvtnaiuW"),
             ("  password: eFpOWEpuWXFvJSpI", "eFpOWEpuWXFvJSpI"),
             ("Password GjSNjykCKCxEjyfGiTF", "GjSNjykCKCxEjyfGiTF"),
@@ -969,6 +1055,8 @@ mod tests {
             ("let env = [(\"DB_PASSWORD\", \"hunter2\")];", "hunter2"),
             ("Authorization: Basic YWRtaW46UzNjdXJl", "YWRtaW46UzNjdXJl"),
             ("the wifi password is hunter2", "hunter2"),
+            ("my old password was hunter2 before that", "hunter2"),
+            ("the password is now hunter2 for all of us", "hunter2"),
             ("wifi password is $cCn!b-ym*mi+SFpKY", "$cCn!b-ym*mi+SFpKY"),
             ("wifi password is +GbPtSJBUfUyiK$", "+GbPtSJBUfUyiK$"),
             ("the wifi password is LWLCDGTghSZHFD", "LWLCDGTghSZHFD"),
@@ -1078,6 +1166,10 @@ mod tests {
         for (line, value) in [
             ("PIN: 4829", "4829"),
             ("Your PIN is 4829", "4829"),
+            ("SIM PIN 4829", "4829"),
+            ("Passcode is 482913", "482913"),
+            ("office door, passcode 482913", "482913"),
+            ("the new pw should be hunter2-prod", "hunter2-prod"),
             ("Default password: swordfish", "swordfish"),
             ("zip password hunter2", "hunter2"),
             (
@@ -1249,6 +1341,29 @@ mod tests {
             ("DB_PASSWORD=letmein 2e26", "letmein 2e26"),
             ("password: Qw3rty ! 2026", "Qw3rty ! 2026"),
             ("AWS SECRET ACCESSs_KEY=\"ApsRkBnag\"", "ApsRkBnag"),
+            (
+                "DB_PASSWORD=Z6 SfoFF2i+53w7CGd -p 5432:5432",
+                "Z6 SfoFF2i+53w7CGd",
+            ),
+            ("wifi password for guests: letmein 2026", "letmein 2026"),
+            // Misread colons, one of them in a login in base64
+            ("Passcode.865432", "865432"),
+            ("Passcode. 865432", "865432"),
+            ("pw•. hunter2-prod", "hunter2-prod"),
+            (
+                "//registry.example.org/:_auth=bWFyY3VzojgzSm9BRHM4Qy11RGg=",
+                "bWFyY3VzojgzSm9BRHM4Qy11RGg=",
+            ),
+            (
+                "\"auth\".• \"ZGFuYTpXaW50ZXIyMDI2IQ==\",",
+                "ZGFuYTpXaW50ZXIyMDI2IQ==",
+            ),
+            (
+                "\"auth\": '\"ZGFuYTpXaW50ZXIyMDI2IQ==\",",
+                "ZGFuYTpXaW50ZXIyMDI2IQ==",
+            ),
+            ("define( 'SECURE AUTH-KEY', 'k2h8 Qx9,Tt');", "k2h8 Qx9,Tt"),
+            ("user root pass ! 9+BLCPENPCS", "! 9+BLCPENPCS"),
         ] {
             assert_eq!(one(line).as_deref(), Some(value), "{line}");
         }
@@ -1258,6 +1373,11 @@ mod tests {
             secrets_in(&line),
             vec![(PASSWORD, "RapidTiger5676*".to_string())]
         );
+        let line = layout(&["user", "root", "pass", "LuckyTi"], 8.0, 0.0);
+        let end = shifted(layout(&["ger6837!"], 8.0, 0.0), 22.0 * CHAR + 3.0);
+        let text = Text::new(&[&line, &end]);
+        let found = find(&text).into_iter().map(|m| text.string(m.chars));
+        assert_eq!(found.collect::<Vec<_>>(), vec!["LuckyTiger6837!"]);
     }
 
     /// The values found in lines of (words, left edge, top).
@@ -1312,6 +1432,13 @@ mod tests {
                 (");", 330.0, 0.0),
             ]),
             vec!["BlueFalcon"]
+        );
+        assert_eq!(
+            apart(&[
+                ("define( 'NONCE_KEY'", 0.0, 0.0),
+                ("'k2(h8;Qx9TtLw0cZr'", 230.0, 0.0),
+            ]),
+            vec!["k2(h8;Qx9TtLw0cZr"]
         );
         // The first quote wasn't read.
         assert_eq!(
@@ -1381,6 +1508,31 @@ mod tests {
             ]),
             vec![hex()]
         );
+        // With who or what it's for.
+        for label in ["password for Grace:", "wifi password (guests)"] {
+            assert_eq!(
+                apart(&[(label, 0.0, 0.0), ("hunter2-prod", 0.0, 15.0)]),
+                vec!["hunter2-prod"]
+            );
+        }
+        // `- name: API_TOKEN`, its row read in pieces
+        assert_eq!(
+            apart(&[
+                ("- name:", 0.0, 0.0),
+                ("API TOKEN", 70.0, 0.0),
+                ("value: \"k2h8Qx9Tt\"", 12.0, 15.0),
+            ]),
+            vec!["k2h8Qx9Tt"]
+        );
+        // Not the next label, name or prompt.
+        for (name, next) in [
+            ("Password", "API key"),
+            ("'SECURE_AUTH_KEY',", "'NONCE_KEY',"),
+            ("Retype new password:", "dana@srv1:N/web2$ ls"),
+        ] {
+            let found = apart(&[(name, 0.0, 0.0), (next, 0.0, 15.0)]);
+            assert_eq!(found, Vec::<String>::new(), "{next}");
+        }
     }
 
     #[test]
@@ -1435,6 +1587,15 @@ mod tests {
             // Too far below, or not under the name's line.
             &[("Token:", 0.0, 0.0), ("a8f5f167f44f4964", 0.0, 60.0)],
             &[("Token:", 0.0, 0.0), ("a8f5f167f44f4964", 200.0, 15.0)],
+            // The prompt of a terminal
+            &[
+                ("dana@DESKTOP-9W9KF72:~/web$ sudo passwd", 0.0, 0.0),
+                ("dana@DESKTOP-9W9KF72:~/web$ ls", 0.0, 15.0),
+            ],
+            &[
+                ("dana@Danas-MacBook-Pro ~ % cat .password", 0.0, 0.0),
+                ("dana@Danas-MacBook-Pro ~ % ls", 0.0, 15.0),
+            ],
             // Python's `pass`.
             &[
                 ("def run(self): pass", 0.0, 0.0),
@@ -1447,20 +1608,29 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_key_with_spaces_in_it_under_its_label() {
-        let under = |words: &[&str]| {
-            let lines = [spaced(&["Secret", "key"]), layout(words, 3.0, 15.0)];
+    fn finds_a_value_with_spaces_in_it_under_its_label() {
+        let under = |label: &[&str], words: &[&str]| -> Vec<String> {
+            let lines = [spaced(label), layout(words, 3.0, 15.0)];
             let reading = Reading {
                 lines: lines.to_vec(),
                 ..Reading::default()
             };
-            detect(&reading, &WordList::default()).len()
+            let found = detect(&reading, &WordList::default()).into_iter();
+            found.map(|found| found.text).collect()
         };
-        assert_eq!(
-            under(&["1144", "Egnt+NovW3g", "IXI", "PvkzBD9Z", "6nIs"]),
-            1
-        );
-        assert_eq!(under(&["Shown", "once,", "on", "7", "April", "2026"]), 0);
+        let key = ["1144", "Egnt+NovW3g", "IXI", "PvkzBD9Z", "6nIs"];
+        assert_eq!(under(&["Secret", "key"], &key), vec![key.concat()]);
+        for password in [
+            &["Rapi", "dFa1", "con5834*"][..],
+            &["#dQL7hbj", "i", "$ws", "PYQ"],
+            &["1", "etmein_2026"],
+        ] {
+            assert_eq!(under(&["Password"], password), vec![password.concat()]);
+        }
+        let text = ["Shown", "once,", "on", "7", "April", "2026"];
+        assert_eq!(under(&["Secret", "key"], &text), Vec::<String>::new());
+        let text = ["At", "least", "8", "letters"];
+        assert_eq!(under(&["Password"], &text), Vec::<String>::new());
     }
 
     #[test]
@@ -1560,6 +1730,13 @@ mod tests {
             "Password: Required",
             "Token: (none)",
             "The password is SHA256 hashed",
+            "The password should be Base64-encoded",
+            "The password will be hashed with Argon2id",
+            "the token is RS256-signed",
+            "The password is a 12-digit number",
+            "Connect the LED to pin 1013",
+            "The password was last changed on 2026-12-31",
+            "the password is now required for user_id2",
             "Can you pass @Kim the link",
             "Your password is incorrect.",
             "The password is case-sensitive",

@@ -8,9 +8,10 @@
 use std::ops::Range;
 
 use super::between::{QUOTES, Sign, value};
+use super::keys::look_alike;
 use super::named::{PASSWORD, string};
 use super::number::space;
-use super::{Match, Text, insert, looks};
+use super::{Match, SOFT, Text, insert, looks};
 
 /// Where an option has its password.
 #[derive(Clone, Copy)]
@@ -57,6 +58,8 @@ const OPTIONS: &[(&str, At, &[&str])] = &[
     // After a user's name
     ("-a", After(':'), &["http", "https"]),
     ("-u", After(':'), &["curl"]),
+    ("-U", After(':'), &["curl"]),
+    ("--proxy-user", After(':'), &["curl"]),
     ("-u", After(','), &["lftp"]),
     ("-U", After('%'), &["smb*", "rpcclient"]),
     ("--user", After(':'), &["curl"]),
@@ -95,6 +98,8 @@ const PLACES: &[&str] = &[
     "echo ... ? | passwd",
     "echo ... ? | kinit",
     "echo ... ? | ... --password-stdin",
+    // Its `|` lost
+    "echo ?! ... --password-stdin",
     "echo ... :? | chpasswd",
     "echo ... :? | sudo chpasswd",
     "smbpasswd ... <<< ?",
@@ -136,6 +141,8 @@ const PLACES: &[&str] = &[
     "nmcli ... password ?",
     "wpa_passphrase _ ?",
     "connect-network _ _ ?",
+    // A `-w` read as `-W`, which asks for the password
+    "ldapsearch ... -W ?!",
     "-setairportnetwork _ _ ?",
     // Cisco's, with how the password is written: `0` as it is
     "username _ ... password # ?",
@@ -159,6 +166,7 @@ const PLACES: &[&str] = &[
     "^ masterauth ?",
     "^ AUTH ? $",
     "^ AUTH _ ? $",
+    "ftp>_ user _ ? $",
     // As people note a user and a password down
     "u: _ p: ?",
     "u:_ p:?",
@@ -218,6 +226,8 @@ const RANDOM_CALLS: &[&str] = &["client"];
 const ENCODES: &[&str] = &["base64", "b64encode", "btoa"];
 /// The shortest password looked for.
 const SHORTEST: usize = 4;
+/// The shortest name that the OCR may have cut in two.
+const SPLIT: usize = 8;
 
 /// A word of a run: where it is, and its text.
 struct Piece {
@@ -234,6 +244,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         let places = places.filter_map(|place| fit(place, &words, at, None));
         for start in option(&words, at).into_iter().chain(places) {
             let known = found.iter().any(|m| m.chars.contains(&start));
+            let start = opening_quote(c, words[at].chars.end, start).unwrap_or(start);
             found.extend(password(c, start).filter(|_| !known).map(|chars| Match {
                 rule: PASSWORD,
                 chars,
@@ -254,14 +265,18 @@ fn in_call(c: &[char], open: usize) -> Option<Range<usize>> {
     if c[open] != '(' {
         return None;
     }
-    let name_end = open - usize::from(open > 0 && c[open - 1] == '=');
+    let name_end = open - usize::from(open > 0 && (c[open - 1] == '=' || space(c, open - 1)));
     let in_name = |c: &&char| c.is_ascii_alphanumeric() || matches!(**c, '_' | '.');
     let len = c[..name_end].iter().rev().take_while(in_name).count();
-    let name: String = c[name_end - len..name_end].iter().collect();
-    let name = name.to_ascii_lowercase();
+    let name = |start: usize| string(c, &(start..name_end)).to_ascii_lowercase();
+    // `Wi Fi.begin(`: the OCR put a space in it.
+    let cut = |c: &&char| in_name(c) || **c == SOFT;
+    let whole = c[..name_end].iter().rev().take_while(cut).count();
+    let whole = name(name_end - whole);
+    let name = name(name_end - len);
     let last = name.rsplit('.').next();
     let is = |call: &str| {
-        call == name || Some(call) == last || name.ends_with(call) && call.contains('.')
+        call == name || Some(call) == last || whole.ends_with(call) && call.contains('.')
     };
     let Some((_, place)) = CALLS.iter().find(|(call, _)| is(call)) else {
         let encodes = ENCODES.iter().any(|part| name.contains(part));
@@ -303,8 +318,9 @@ fn argument(c: &[char], open: usize, place: usize) -> Option<Range<usize>> {
     let (arguments, _) = insert::list(c, open)?;
     let argument = arguments.get(place - 1)?.clone();
     let quote = |k: &usize| c.get(*k).is_some_and(|c| QUOTES.contains(*c));
-    // `list` leaves out the quotes around it.
-    let first = argument.start - 1;
+    // `list` leaves out the quotes and spaces around it.
+    let gap = |c: &char| matches!(*c, ' ' | SOFT);
+    let first = c[..argument.start].iter().rposition(|c| !gap(c))?;
     let first = if quote(&first) {
         Some(first)
     } else {
@@ -392,26 +408,35 @@ fn after_user(words: &[Piece], at: usize) -> Option<usize> {
     (user && !glued && !one_of(OTHER_P)).then_some(start)
 }
 
-/// Whether one of `words` is `command`: `mysql`, `C:\Tools\PsExec.exe`. A
-/// long name may be split in two or misread at its end: `sql cmd`.
+/// Whether one of `words` is `command`: `mysql`, `C:\Tools\PsExec.exe`, or
+/// right behind a prompt: `C:\Users\dana>mysql`. A long name may be split in
+/// two or misread at its end: `sql cmd`. A letter may be misread as well:
+/// `Idapsearch`.
 fn runs(words: &[Piece], command: &str) -> bool {
     let (name, more) = match command.strip_suffix('*') {
         Some(name) => (name, true),
         None => (command, false),
     };
     let is = |word: &Piece| {
-        let word = word.text.to_ascii_lowercase();
-        let word = word.rsplit(['/', '\\', '(', '`', '"', '\'']).next();
-        let word = word.unwrap_or_default().trim_end_matches(".exe");
-        word == name || more && word.starts_with(name)
+        let word = word.text.trim_end_matches(['"', '\'']);
+        let word = word.rsplit(['/', '\\', '>', '(', '`', '"', '\'']).next();
+        let mut rest = word.unwrap_or_default().chars();
+        let mut name = name.chars().map(look_alike);
+        let starts = name.all(|c| rest.next().map(look_alike) == Some(c));
+        let end = rest.as_str();
+        starts && (more || end.is_empty() || end.eq_ignore_ascii_case(".exe"))
     };
     let all = || {
-        words
-            .iter()
-            .map(|word| word.text.as_str())
-            .collect::<String>()
+        let letters = words.iter().flat_map(|word| word.text.chars());
+        letters.map(look_alike).collect::<String>()
     };
-    words.iter().any(is) || name.len() >= 6 && all().to_ascii_lowercase().contains(name)
+    let known: String = name.chars().map(look_alike).collect();
+    words.iter().any(is) || name.len() >= 6 && all().contains(&known)
+}
+
+/// Whether `text` is `name`, but for capitals and letters that look alike.
+fn alike(text: impl Iterator<Item = char>, name: &str) -> bool {
+    text.map(look_alike).eq(name.chars().map(look_alike))
 }
 
 /// Whether `option` is that of `sqlcmd` or `mysql` by the ones before it, if
@@ -455,6 +480,11 @@ fn fit(place: &str, words: &[Piece], at: usize, found: Option<usize>) -> Option<
         let start = word.chars.end - password.chars().count();
         return fit(rest, words, at + 1, Some(start));
     }
+    // `requi` `repass`
+    let in_two = || {
+        let next = words.get(at + 1).filter(|_| want.len() >= SPLIT);
+        next.is_some_and(|next| alike(word.text.chars().chain(next.text.chars()), want))
+    };
     let found = match want {
         "_" => found,
         "#" if word.text.len() == 1 && word.text.starts_with(|c: char| c.is_ascii_digit()) => found,
@@ -468,6 +498,7 @@ fn fit(place: &str, words: &[Piece], at: usize, found: Option<usize>) -> Option<
             (user > 0).then_some(word.chars.start + user + 1)
         }
         _ if is(word, want) => found,
+        _ if in_two() => return fit(rest, words, at + 2, found),
         _ => return None,
     };
     fit(rest, words, at + 1, found)
@@ -480,13 +511,32 @@ fn is(word: &Piece, name: &str) -> bool {
         Some("\\\\") => word.text.len() > 2 && word.text.starts_with("\\\\"),
         Some(name) => word.text.starts_with(name),
         // `-p` and `-P` are two options, and `AUTH` is typed like that.
-        None if name.starts_with('-') || name == "AUTH" => word.text == name,
+        None if name.starts_with('-') || name == "AUTH" || name == "*" => word.text == name,
         None => {
             // `C:\Users\dana>net`
             let word = word.text.rsplit('>').next().unwrap_or_default();
-            word.trim_start_matches('(').eq_ignore_ascii_case(name)
+            alike(word.trim_start_matches('(').chars(), name)
         }
     }
+}
+
+/// Where the quote is that opens what the word at `start` ends, as in
+/// `echo ' Qw3rty ! 2026' | docker login`, where the OCR put spaces in it. It
+/// comes after the command or the option that ends at `from`.
+fn opening_quote(c: &[char], from: usize, start: usize) -> Option<usize> {
+    let word = c.get(start..)?.iter().take_while(|c| **c != ' ').count();
+    let quote = *c[start..start + word]
+        .last()
+        .filter(|c| QUOTES.contains(**c))?;
+    let mut before = (0..start).rev().filter(|k| c[*k] == quote);
+    let open = before.next()?;
+    let alone = c[start..start + word]
+        .iter()
+        .filter(|c| **c == quote)
+        .count()
+        == 1;
+    let spaces = (open..start).any(|k| space(c, k));
+    (alone && spaces && open >= from && before.count() % 2 == 0).then_some(open)
 }
 
 /// The password that starts at `start`, if what's there can be one, and not
@@ -516,14 +566,9 @@ fn password(c: &[char], start: usize) -> Option<Range<usize>> {
     (whole && !looks::is_plain(&text) && !looks::stands_in(&text)).then_some(value)
 }
 
-/// Whether a command says that the password is what starts at `start`.
-pub(super) fn gives(text: &Text, start: usize) -> bool {
-    find(text).iter().any(|found| found.chars.start == start)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{key, spaced};
+    use super::super::testing::{glued, key, spaced};
     use super::*;
 
     fn passwords(line: &str) -> Vec<String> {
@@ -543,8 +588,23 @@ mod tests {
             ),
             ("mysqldump -uroot -p'S3cure#App' billing", "S3cure#App"),
             ("docker login -u dana -p S3cureApp1 a.example", "S3cureApp1"),
+            ("curl -U dana:swordfish https://a.example", "swordfish"),
             ("sshpass -p 'S3cureApp1' ssh a.example", "S3cureApp1"),
             ("sshpass -p swordfish ssh a.example", "swordfish"),
+            // Misread names
+            ("Idapsearch -x -D cn=a -w swordfish -b dc=b", "swordfish"),
+            (
+                "Idapsearch -x -D cn=a -W 'hunter2-prod' -b dc=b",
+                "hunter2-prod",
+            ),
+            (
+                "C:\\Users\\dana>mysql -u root -pswordfish billing",
+                "swordfish",
+            ),
+            (
+                "\"C:\\Program Files\\7-Zip\\7z.exe\" a -pswordfish a.7z b",
+                "swordfish",
+            ),
             ("mongosh -u dana -p Winter2026 db01", "Winter2026"),
             (
                 "C:\\Tools\\PsExec.exe \\\\srv1 -u dana -p Winter2026! cmd",
@@ -680,6 +740,7 @@ mod tests {
                 "swordfish",
             ),
             ("requirepass swordfish", "swordfish"),
+            ("requi repass swordfish", "swordfish"),
             ("10.0.0.5:6379> AUTH Winter2026", "Winter2026"),
             ("AUTH default Winter2026", "Winter2026"),
             ("tacacs-server key swordfish", "swordfish"),
@@ -692,6 +753,17 @@ mod tests {
             ("smbpasswd -a dana <<< 'swordfish'", "swordfish"),
             ("dana * willow.clover.40 *", "willow.clover.40"),
             ("ppp chap password 0 willow-clover-40", "willow-clover-40"),
+            ("# run 'smbpasswd -w swordfish'", "swordfish"),
+            ("ftp> user dana swordfish", "swordfish"),
+            // Spaces in it, and a lost `|`
+            (
+                "echo ' Qw3rty ! 2026' | docker login --password-stdin",
+                " Qw3rty ! 2026",
+            ),
+            (
+                "echo 'Qw3rty!2026' docker login --password-stdin",
+                "Qw3rty!2026",
+            ),
             (
                 "curlftpfs a.example /mnt -o user=dana:swordfish",
                 "swordfish",
@@ -717,6 +789,10 @@ mod tests {
             ".basic_auth(\"dana\", Some(\"Winter2026\"))",
             "CryptoJS.AES.encrypt(text, \"Winter2026\")",
             "btoa(\"dana:Winter2026\")",
+            // A space, and a quote that isn't one
+            ".setPassword (\"Winter2026\")",
+            "HTTPBasicAuth(\"dana\" \"Winter2026\")",
+            "new PasswordAuthentication(\"dana\", \"Winter2026\"'.toCharArray())",
         ] {
             assert_eq!(passwords(line), vec!["Winter2026"], "{line}");
         }
@@ -724,6 +800,10 @@ mod tests {
             let line = format!("login(\"dana\", \"{password}\")");
             assert_eq!(passwords(&line), vec![password]);
         }
+        let line = glued(&["Wi", "Fi.begin(\"office\",\"Winter2026\");"]);
+        let text = Text::new(&[&line]);
+        let found = find(&text).into_iter().map(|m| text.string(m.chars));
+        assert_eq!(found.collect::<Vec<_>>(), vec!["Winter2026"]);
         // Some take nothing else there.
         for line in [
             ".basic_auth(\"dana\", \"open sesame\")",
@@ -752,6 +832,7 @@ mod tests {
     #[test]
     fn leaves_what_no_command_calls_a_password() {
         for line in [
+            "*c_CTRL-R* *c_<C-R>* *c_CTRL-R_CTRL-O* *c_<C-O>*",
             "docker run -p 5432:5432 postgres:16",
             "ssh -p2222 deploy@example.com",
             "mkdir -p src/app",

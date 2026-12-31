@@ -76,10 +76,23 @@ const PLAIN_WORDS: &[&str] = &[
     "pbkdf2",
 ];
 
+/// What a word that only describes a secret ends in, after a `-`, and what it
+/// does after a number: `Base64-encoded`, `12-digit`.
+#[rustfmt::skip]
+const DESCRIBES: &[&str] = &[
+    "based", "encoded", "encrypted", "hashed", "protected", "signed",
+];
+const UNITS: &[&str] = &["bit", "byte", "char", "character", "digit"];
+
 /// Whether `value` says something about a secret (see `PLAIN_WORDS`).
 pub(super) fn is_plain(value: &str) -> bool {
     let word = value.trim_matches(|c: char| !c.is_alphanumeric());
-    PLAIN_WORDS.contains(&word.to_lowercase().as_str())
+    let word = word.to_lowercase();
+    let describes = word.rsplit_once('-').is_some_and(|(first, last)| {
+        let number = first.chars().all(|c| c.is_ascii_digit());
+        DESCRIBES.contains(&last) || number && UNITS.contains(&last)
+    });
+    describes || PLAIN_WORDS.contains(&word.as_str())
 }
 
 /// Whether `value` stands in for a secret: a mask (`****`), a variable
@@ -95,9 +108,12 @@ pub(super) fn stands_in(value: &str) -> bool {
     };
     let percent = value.strip_prefix('%').and_then(|v| v.strip_suffix('%'));
     let variable = value.strip_prefix('$').is_some_and(name) || percent.is_some_and(name);
+    // `<password>`, but not a random `<I+YKY]rL_kE*qNq?`
+    let made_up = kinds(value) == 4 && value.len() >= 12 && no_words(value);
+    let made_up = made_up && !value.contains(['"', '\'', '(', ',', ':', ';']);
     let place = ["<", "&lt;", "${", "$(", "{", "["]
         .iter()
-        .any(|s| value.starts_with(s));
+        .any(|s| value.starts_with(s) && (!made_up || s.len() > 1));
     let mask = value.contains(['•', '●', '∙']) || value.contains("***") || value.contains("...");
     let your = value.to_ascii_lowercase().starts_with("your");
     // `user-%s`, but not a random password with `%s` in it
@@ -260,7 +276,8 @@ pub(super) fn phrase(value: &str) -> bool {
 /// Whether `value` is a place in a page or in a project's history
 /// (`guide.html#v2-setup`, `cli#c12ea07`), a macro of Rust
 /// (`is_x86_feature_detected!`), a name that a bundler of JavaScript made
-/// (`toArray$1`), a standard (`PKCS#1v1.5`), or a pattern (`v7a-*-windows`).
+/// (`toArray$1`, `key$jscomp$0`), a standard (`PKCS#1v1.5`), or a pattern
+/// (`v7a-*-windows`).
 fn refers(value: &str) -> bool {
     let page = [".html#", ".htm#", ".md#", ".php#"];
     let commit = value.split_once('#').is_some_and(|(name, commit)| {
@@ -275,9 +292,11 @@ fn refers(value: &str) -> bool {
         let small = name.chars().all(|c| in_name(c) && !c.is_ascii_uppercase());
         small && name.contains('_') && name.ends_with(|c: char| c.is_ascii_lowercase())
     });
-    let numbered = value.split_once('$').is_some_and(|(name, number)| {
+    let numbered = value.rsplit_once('$').is_some_and(|(name, number)| {
         let digits = number.chars().all(|c| c.is_ascii_digit());
-        name.chars().all(in_name) && digits && (1..=2).contains(&number.len())
+        let most = if name.contains('$') { 1 } else { 2 };
+        let named = name.chars().all(|c| in_name(c) || c == '$');
+        named && digits && (1..=most).contains(&number.len())
     });
     let pattern = ["-*", "*-", "a-z", "0-9"];
     let other = pattern.iter().any(|part| value.contains(part)) || value.starts_with("PKCS#");
@@ -288,9 +307,14 @@ fn refers(value: &str) -> bool {
 /// a name and its value (`a=b`, `a&b=c`), or has signs that only code has
 /// (`%5.2f`).
 fn encoded(value: &str) -> bool {
-    let hex = |c: &u8| c.is_ascii_hexdigit();
-    let number = |c: u8| c.is_ascii_digit() || matches!(c, b'.' | b'-');
-    let percent = |c: &[u8]| c[0] == b'%' && (number(c[1]) || hex(&c[1]) && hex(&c[2]));
+    let percent = |code: &str| {
+        let hex = code.chars().take(2).filter(char::is_ascii_hexdigit);
+        // `%5.2f`, but not `%3poJtu`
+        let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | '-');
+        let format = code.trim_start_matches(number);
+        let word = format.chars().take_while(char::is_ascii_alphanumeric);
+        hex.count() == 2 || format.len() < code.len() && word.count() <= 1
+    };
     let code = [
         "=?", "?=", "==", "!=", "&&", "++", "&#", "%d", "?q?", "?Q?", "?b?", "?B?",
     ];
@@ -298,7 +322,7 @@ fn encoded(value: &str) -> bool {
         let name = rest.trim_start_matches(in_name);
         name.len() < rest.len() && name.len() > 1 && name.starts_with('=')
     };
-    value.as_bytes().windows(3).any(percent)
+    value.split('%').skip(1).any(percent)
         || code.iter().any(|sign| value.contains(sign))
         || value.split('&').any(named)
 }
@@ -318,6 +342,31 @@ fn at_place(value: &str) -> bool {
         (2..=6).contains(&ending.len()) && ending.chars().all(|c| c.is_ascii_lowercase())
     });
     host.chars().all(of_name) && (number || ending || user && host.contains(['-', '.']))
+}
+
+/// Whether `c` starts with the prompt of a terminal: `dana@srv1:~/web$`,
+/// `dana@Danas-MacBook-Pro ~ %`, `dana@DESKTOP-9W9KF72 MINGW64 ~/web`, or
+/// `dana@srv1:N/web$`, its `~` misread.
+pub(super) fn starts_with_prompt(c: &[char]) -> bool {
+    let mut words = c.split(|c| *c == ' ');
+    let first = words.next().unwrap_or_default();
+    let Some(at) = first.iter().position(|c| *c == '@') else {
+        return false;
+    };
+    let place = |c: &[char]| matches!(c, [':', '~' | '/' | '\\', ..]);
+    let next = words
+        .take(2)
+        .any(|word| matches!(word, ['~', ..] | ['%' | '$' | '#']));
+    let named = |c: &[char]| {
+        let of_name = |c: &char| in_name(*c) || matches!(*c, '-' | '.');
+        !c.is_empty() && c.iter().all(of_name)
+    };
+    let host = first[at + 1..].split(|c| *c == ':').next();
+    let misread = matches!(first, [.., '$' | '#'])
+        && first[at..].contains(&':')
+        && named(&first[..at])
+        && host.is_some_and(named);
+    at > 0 && ((at..first.len()).any(|k| place(&first[k..])) || next || misread)
 }
 
 /// Whether `value` is a word, a sign and another word with a number before it:
@@ -454,7 +503,7 @@ pub(super) fn odd_capitals(value: &str) -> bool {
     let letters = value.chars().all(|c| c.is_ascii_alphabetic());
     let last = value.as_bytes().windows(2).last();
     let last = last.is_some_and(|c| c[0].is_ascii_lowercase() && c[1].is_ascii_uppercase());
-    letters && both && (last || in_words(value) * 5 < value.len() * 3)
+    letters && both && (last || in_words(value) * 5 <= value.len() * 3)
 }
 
 /// Whether `value`, letters with a `-` or `_` at most, can be no word or name:

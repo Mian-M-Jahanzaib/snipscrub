@@ -5,7 +5,8 @@
 //! Those of a database are hidden whole, as they also say where it is; in a
 //! web address, only the user and password are.
 
-use std::net::Ipv4Addr;
+// Unlike `std`, `core` has nothing that opens a connection (docs/decisions/0007).
+use core::net::Ipv4Addr;
 use std::ops::Range;
 
 use super::named::PASSWORD;
@@ -183,12 +184,13 @@ fn in_fields(c: &[char], k: usize) -> Option<Range<usize>> {
     if k > 0 && !number::space(c, k - 1) {
         return None;
     }
-    let len = c[k..].iter().take_while(|c| **c != ' ').count();
-    let fields = &c[k..k + len];
-    let value = of_wifi_code(fields)
+    let rest = &c[k..];
+    let fields = &rest[..rest.iter().take_while(|c| **c != ' ').count()];
+    // The name and the password of a Wi-Fi network may have spaces in them.
+    let value = of_wifi_code(rest)
         .or_else(|| of_mail_user(fields))
         .or_else(|| of_pgpass(fields))?;
-    let text: String = fields[value.clone()].iter().collect();
+    let text: String = rest[value.clone()].iter().collect();
     (value.len() >= 4 && !looks::stands_in(&text)).then_some(k + value.start..k + value.end)
 }
 
@@ -415,6 +417,8 @@ mod tests {
         ] {
             assert_eq!(logins(&[line]), vec![(PASSWORD, password.into())]);
         }
+        let words = ["WIFI:S:office;T:WPA;P:copper", "lake;;"];
+        assert_eq!(logins(&words), vec![(PASSWORD, "copper lake".into())]);
         for line in [
             "2001:0db8:85a3:0000:8a2e",
             "10:4000:12:4:billing",

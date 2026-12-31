@@ -106,7 +106,13 @@ pub(super) fn find(texts: &[Text], wraps: &Wraps) -> Vec<Hit> {
             if start.starts_with("PROCTYPE") || start.starts_with("DEKINFO") {
                 continue;
             }
-            let Some(range) = body(text) else {
+            // The window may be too narrow for the last letters of a line.
+            let full = rows
+                .last()
+                .is_some_and(|row| length(texts, row) >= FULL_LINE);
+            let end = 0..text.chars.len();
+            let end = (full && end.len() < MIN_LINE && base64(text, &end, 1)).then_some(end);
+            let Some(range) = body(text).or(end) else {
                 break;
             };
             let Some(rect) = text.rect(range.clone()) else {
@@ -398,6 +404,18 @@ mod tests {
                 (4, "Wg==".to_string())
             ]]
         );
+    }
+
+    #[test]
+    fn its_lines_may_wrap() {
+        let (begin, end) = (marker_line("BEGIN"), marker_line("END"));
+        let (a, b) = (key("MIIE", 60), key("", 62));
+        let rows = [&*begin, &a, "zI", &b, "52", "Wg==", &end];
+        let lines = page(&rows.map(|row| vec![row]));
+        let found = &found(&lines)[0];
+        let shown: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        // `52` may be a line's number, but one box covers them all.
+        assert_eq!(shown, vec![&*a, "zI", &b, "Wg=="]);
     }
 
     #[test]

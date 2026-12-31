@@ -261,7 +261,7 @@ pub(super) fn word_at(chars: &[char], k: usize) -> bool {
 /// Whether the text from `k` to the next space looks like more of a key: it
 /// starts with one of the key's signs, or mixes letters and digits, or small
 /// letters and capitals.
-fn code_at(chars: &[char], k: usize, extra: &str) -> bool {
+pub(super) fn code_at(chars: &[char], k: usize, extra: &str) -> bool {
     let piece = piece(chars, k);
     let starts_with_sign = piece.first().is_some_and(|&c| extra.contains(c));
     let mixed =

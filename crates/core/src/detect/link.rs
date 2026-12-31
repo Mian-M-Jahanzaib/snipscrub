@@ -1,12 +1,12 @@
 //! Secrets in links: a signature, a code or a key among what comes after the
-//! `?` (`...?sig=k2h8...`), and the random part of a link that resets a
-//! password or lets someone in (`.../reset-password/k2h8...`). Whoever has
-//! the link can use it. Only the secret part is hidden
-//! (docs/decisions/0020).
+//! `?` (`...?sig=k2h8...`), the random part of a link that resets a password
+//! or lets someone in (`.../reset-password/k2h8...`), and a token in a user's
+//! place (`https://k2h8...@git.example.com`). Whoever has the link can use
+//! it. Only the secret part is hidden (docs/decisions/0020).
 
 use std::ops::Range;
 
-use super::looks::{all_words, changes, in_words};
+use super::looks::{all_words, changes, in_words, looks_random};
 use super::named::{SECRET, string};
 use super::{Match, SOFT, Text};
 
@@ -70,6 +70,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         let secret = match c[k] {
             '?' | '&' | '#' => parameter(c, k + 1),
             '/' => path(c, k),
+            '@' => user(c, k),
             _ => None,
         };
         found.extend(secret.map(|chars| Match {
@@ -116,6 +117,14 @@ fn path(c: &[char], slash: usize) -> Option<Range<usize>> {
     is_random(&string(c, &value)).then_some(value)
 }
 
+/// The token in a user's place before the `@` at `at`.
+fn user(c: &[char], at: usize) -> Option<Range<usize>> {
+    let of_user = |c: &&char| c.is_ascii_alphanumeric() || matches!(**c, '-' | '_' | SOFT);
+    let start = at - c[..at].iter().rev().take_while(of_user).count();
+    let link = c[..start].ends_with(&[':', '/', '/']);
+    (link && is_random(&string(c, &(start..at)))).then_some(start..at)
+}
+
 /// The part of a link from `start` on, up to one of `signs` or its end.
 fn part(c: &[char], start: usize, signs: &str) -> Range<usize> {
     let ends = |ch: &&char| ch.is_whitespace() || ENDS.contains(**ch) || signs.contains(**ch);
@@ -137,7 +146,8 @@ fn is_random(value: &str) -> bool {
     let letters = mixed && value.len() >= LETTERS && in_words(value) * 2 < value.len();
     let words = mixed && in_words(value) * 4 >= value.len() * 3;
     let random = changes(value) * 4 >= value.len() && !words;
-    value.len() >= SHORTEST && (both || letters) && random && !all_words(value)
+    let random = value.len() >= SHORTEST && (both || letters) && random && !all_words(value);
+    random || looks_random(value)
 }
 
 #[cfg(test)]
@@ -166,6 +176,13 @@ mod tests {
                 hex.clone(),
             ),
             (
+                format!(
+                    "https://a.example/geo?appid={}",
+                    "3f73669012245607".repeat(2)
+                ),
+                "3f73669012245607".repeat(2),
+            ),
+            (
                 format!("callback?code={mixed}&state=k2h8Qx9T"),
                 mixed.clone(),
             ),
@@ -190,6 +207,7 @@ mod tests {
             format!("https://a.example/users/verify_email/{secret}?lang=de"),
             format!("Join here: a.example/invite/{secret}."),
             format!("https://a.example/webhooks/{secret}/github"),
+            format!("origin https://{secret}@git.example.com/shop/web.git"),
         ] {
             assert_eq!(secrets(&line), vec![secret.clone()], "{line}");
         }
@@ -205,6 +223,7 @@ mod tests {
             format!("https://a.example/files/{secret}"),
             "https://a.example/password/how-to-reset-it-in-2026".to_string(),
             "https://a.example/hooks/useLocalStorage2026Example".to_string(),
+            "https://dana-from-accounts-2026@git.example.com/shop.git".to_string(),
         ] {
             assert_eq!(secrets(&line), Vec::<String>::new(), "{line}");
         }

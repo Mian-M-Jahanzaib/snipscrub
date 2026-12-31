@@ -106,6 +106,7 @@ fn phone_at(c: &[char], at: usize) -> Option<usize> {
         international(&parts)
     } else {
         north_american(&parts, bracket, &named)
+            .or_else(|| lost_dash(c, &parts, bracket))
             .or_else(|| national(&parts))
             .or_else(|| double_zero(c, &parts))
             .or_else(|| named().then(|| any(&parts)).flatten())
@@ -185,7 +186,8 @@ fn parts(c: &[char], from: usize) -> Vec<Part> {
         if parts.is_empty() && sign {
             break;
         }
-        let whole = number::group(c, start).filter(|g| !g.cut);
+        let whole = number::group(c, start).map(|g| with_zeros(c, g));
+        let whole = whole.filter(|g| !g.cut);
         let group = whole
             .or_else(|| number::before_word(c, start))
             .or_else(|| (!parts.is_empty()).then(|| letters(c, start)).flatten());
@@ -202,6 +204,22 @@ fn parts(c: &[char], from: usize) -> Vec<Part> {
         }
     }
     parts
+}
+
+/// `group` and the digits after it, if two zeros between them were read as a
+/// `%`: `07700 9%160`.
+fn with_zeros(c: &[char], group: Group) -> Group {
+    let end = group.chars.end;
+    let next = number::group(c, end + 1).filter(|_| c.get(end) == Some(&'%'));
+    let Some(next) = next.filter(|next| next.sure == next.digits.len()) else {
+        return group;
+    };
+    Group {
+        chars: group.chars.start..next.chars.end,
+        digits: [&group.digits[..], &[0, 0], &next.digits].concat(),
+        sure: group.sure + next.sure,
+        cut: next.cut,
+    }
 }
 
 /// Digits at `at` that were all read as letters, before a group that wasn't:
@@ -335,6 +353,21 @@ fn north_american(parts: &[Part], bracket: bool, named: &dyn Fn() -> bool) -> Op
     (code(area) && code(exchange) && (signs || named())).then_some(skip + 2 + lines)
 }
 
+/// How many of `parts` make up a North American number whose last dash the
+/// OCR lost: `(617) 5550164`, `212-5550177`.
+fn lost_dash(c: &[char], parts: &[Part], bracket: bool) -> Option<usize> {
+    let skip = usize::from(!bracket && parts.first()?.group.digits == [1]);
+    let [area, rest, ..] = parts.get(skip..)? else {
+        return None;
+    };
+    let codes = matches!(area.group.digits[..], [2..=9, _, _])
+        && matches!(rest.group.digits[..], [2..=9, _, _, _, _, _, _]);
+    let sure = area.group.sure + rest.group.sure == 10;
+    let sign = if bracket { ')' } else { '-' };
+    let joined = c.get(area.group.chars.end) == Some(&sign);
+    (codes && sure && joined).then_some(skip + 2)
+}
+
 /// How many of `parts` make up a national number: ten or eleven digits from
 /// a 0 on, in groups like `020 7946 0142`, `0300-1234567` or, all in twos,
 /// `06 12 34 56 78`. A date's first group has two digits, its last four.
@@ -429,7 +462,11 @@ mod tests {
             (&["(2@2)", "555-0111"][..], "(2@2) 555-0111"),
             (&["(U15)", "555-0182"], "(U15) 555-0182"),
             (&["303-555-01", "59"], "303-555-01 59"),
+            (&["to", "(617)", "5550164"], "(617) 5550164"),
+            (&["to", "212-5550177"], "212-5550177"),
             (&["+1", "_415-555-0105"], "+1 _415-555-0105"),
+            (&["+141555%191"], "+141555%191"),
+            (&["07700", "9%160"], "07700 9%160"),
             (&["+", "I", "_415-555-0169"], "+ I _415-555-0169"),
             // Its end was lost.
             (&["+44", "20", "7946"], "+44 20 7946"),
@@ -486,6 +523,9 @@ mod tests {
             &["123-456-78901"],
             &["555-0142"],
             &["212-555-0142B"],
+            &["212.5550142"],
+            &["(222.5550142,", "0)"],
+            &["1E-571", "-8677148"],
             // Code: bytes, sums, dates and headings.
             &["0x07_06_05_04_03_02_01_00"],
             &["now", "+", "2_000_000_000"],

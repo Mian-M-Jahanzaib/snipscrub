@@ -80,7 +80,12 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
             .filter(|&c| c != SOFT && c != ' ')
             .collect();
         let name: String = c[start..at].iter().filter(|&&c| c != SOFT).collect();
-        if start < at && domain(&host) && !KOTLIN.contains(&name.as_str()) {
+        // `Lena <lena@quartz.example.co1:42 PM`: in a narrow column, a mail
+        // app cuts the address off.
+        let labels = host.split(|c| *c == '.').filter(|label| label.len() > 1);
+        let bracket = start > 0 && c[start - 1] == '<' && labels.count() >= 2;
+        let whole = domain(&host) || bracket;
+        if start < at && whole && !KOTLIN.contains(&name.as_str()) {
             found.push(Match {
                 rule: RULE,
                 chars: start..end,
@@ -331,6 +336,11 @@ mod tests {
             vec!["noor@quartz.example . org"]
         );
         assert_eq!(emails(&["noor@quartz", ".", "Then"]), Vec::<String>::new());
+        // Cut off in a mail app's list, by the time.
+        assert_eq!(
+            emails(&["Noor", "<noor@quartz.example.0r2:54", "AM"]),
+            vec!["noor@quartz.example.0r2"]
+        );
         // The first dot read as a comma. In a list, it ends the address.
         assert_eq!(
             emails(&["<noor@quartz,example.org>"]),

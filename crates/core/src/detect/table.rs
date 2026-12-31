@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{Hit, SOFT, Text, card, ip, looks, named, phone};
+use super::{Hit, SOFT, THIN, Text, card, ip, looks, named, phone};
 use crate::Rect;
 
 /// The rules whose marks can tell what a column holds.
@@ -23,6 +23,8 @@ const BEYOND: f32 = 1.5;
 const ROW_GAP: f32 = 5.0;
 /// A header has no more words than this.
 const HEADER_WORDS: usize = 3;
+/// This many cells that look like nothing but a password make a column of them.
+const SURE: usize = 2;
 /// How far past the end of a row's last header a cell under it may start, in
 /// line heights, where numbers line up on the right.
 const WIDE: f32 = 8.0;
@@ -231,11 +233,12 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
             .filter(|other| same_row(&other.rect, &header.rect) && !std::ptr::eq(*other, header))
             .filter(|other| has_words(other))
             .collect();
-        // `STRIPE_SECRET_KEY=...` with its `_` read as spaces is no header.
-        if others
-            .iter()
-            .any(|cell| texts[cell.run].chars[cell.chars.clone()].contains(&'='))
-        {
+        // `STRIPE_SECRET_KEY=...` with its `_` read as spaces is no header, nor
+        // is `name: SMTP_PASSWORD`.
+        if others.iter().any(|cell| {
+            let text = &texts[cell.run].chars[cell.chars.clone()];
+            text.contains(&'=') || text.ends_with(&[':'])
+        }) {
             continue;
         }
         let right = others.iter().map(|other| other.rect.x);
@@ -299,22 +302,37 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
         });
         let text = |value: &Cell| texts[value.run].string(value.chars.clone());
         let secret = !SHAPED.contains(&rule);
-        let filled = |value: &&Cell| !looks::stands_in(&text(value));
+        let filled = |value: &&Cell| {
+            let text = text(value);
+            !looks::stands_in(&text) && !(secret && looks::is_plain(&text))
+        };
         let filled = values.iter().filter(filled).count();
         values.retain(|value| match rule {
             phone::RULE => phone::could_be(&text(value)),
             card::RULE => card::could_be(&text(value)),
             ip::RULE => ip::could_be(&text(value)),
             _ => {
+                let remark = remark(rule, &texts[value.run].chars[value.chars.clone()]);
                 let text = text(value);
-                looks::could_be(&text) && (!text.contains(' ') || lost_signs(&text))
+                let dated = rule == named::PASSWORD && word_and_year(&text);
+                let whole = !text.contains(' ') || lost_signs(&text);
+                looks::could_be(&text) && (dated || !remark && whole)
             }
         });
         // Words such as `postgres` are passwords too, among others that
         // look like one.
-        let sure = |value: &&Cell| !secret || looks::looks_made_up(&text(value));
+        let made_up = |text: &str| match rule {
+            named::PASSWORD => looks::is_password(text),
+            _ => looks::looks_made_up(text),
+        };
+        let sure = |value: &&Cell| !secret || made_up(&text(value));
         let count = values.iter().filter(sure).count();
-        if count > 0 && 2 * count >= filled {
+        let surest = |value: &&Cell| {
+            let shape = looks::shape(&text(value));
+            matches!(shape, Some(looks::Shape::Sure | looks::Shape::Password))
+        };
+        let surest = rule == named::PASSWORD && values.iter().filter(surest).count() >= SURE;
+        if count > 0 && 2 * count >= filled || surest {
             found.extend(values.into_iter().map(|value| Hit {
                 rule,
                 parts: vec![(value.run, value.chars)],
@@ -323,6 +341,33 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
         }
     }
     found
+}
+
+/// Whether a cell says something about a secret: `Expires in 14 days`,
+/// `2 active`. The OCR may have read the spaces as narrow ones.
+fn remark(rule: &str, cell: &[char]) -> bool {
+    let words = cell.split(|c| matches!(*c, ' ' | SOFT));
+    let mut words = words.filter(|word| !word.is_empty());
+    // `1 etmein`: a password that starts with a thin letter
+    let thin = matches!(cell, [first, SOFT, ..] if THIN.contains(first));
+    if thin && rule == named::PASSWORD {
+        return false;
+    }
+    let word = |word: &[char]| {
+        let (first, rest) = word.split_first().unwrap_or((&' ', &[]));
+        first.is_alphabetic() && rest.iter().all(|c| c.is_lowercase())
+            || word.iter().all(char::is_ascii_digit)
+    };
+    words.clone().count() > 1 && words.all(word)
+}
+
+/// Whether `text`, in a column of passwords, is `letmein 2026`, an `_` read
+/// as a space.
+fn word_and_year(text: &str) -> bool {
+    text.split_once(' ').is_some_and(|(word, year)| {
+        let year = year.len() == 4 && year.chars().all(|c| c.is_ascii_digit());
+        year && word.len() >= 4 && word.chars().all(|c| c.is_ascii_alphabetic())
+    })
 }
 
 /// Whether `text`, in a column of secrets, has spaces in it because the OCR
@@ -475,6 +520,49 @@ mod tests {
     }
 
     #[test]
+    fn a_few_passwords_vouch_for_the_words_in_their_column() {
+        let found = marked(
+            &[
+                &["Service", "User", "Password"],
+                &["Printer", "admin", "printer"],
+                &["Camera", "admin", "swordfish"],
+                &["VPN", "admin", "willow"],
+                &["CRM", "guest", "Winter2026!"],
+                &["Backup", "root", "changeme"],
+                &["Portal", "root", "Summer2026!"],
+            ],
+            150.0,
+        );
+        assert_eq!(found.len(), 6, "{found:?}");
+        // An `_` read as a space.
+        let found = marked(
+            &[
+                &["Service", "Password"],
+                &["Printer", "letmein 2026"],
+                &["VPN", "Winter2026!"],
+                &["CRM", "Expires soon"],
+            ],
+            150.0,
+        );
+        let mut found: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        found.sort();
+        assert_eq!(found, vec!["Winter2026!", "letmein 2026"]);
+        // Most rows have none.
+        let token = "3f7a9b2c4d5e6f70".repeat(2);
+        let found = marked(
+            &[
+                &["name", "reset_token", "id"],
+                &["dana", "NULL", "67011"],
+                &["lena", &token, "67012"],
+                &["omar", "NULL", "67013"],
+                &["noor", "NULL", "67014"],
+            ],
+            250.0,
+        );
+        assert_eq!(found, vec![("secret", token.clone())]);
+    }
+
+    #[test]
     fn numbers_may_line_up_on_the_right() {
         // As a spreadsheet shows phone numbers typed as digits.
         let rows = [
@@ -566,6 +654,17 @@ mod tests {
                 &["ivo", "Expired", "revoked"],
                 &["zoe", "Enabled", "active"],
             ][..],
+            &[
+                &["User", "Password", "Token"],
+                &["ada", "Reset 2 days ago", "2 active"],
+                &["ivo", "Expires in 14 days", "Expires in 9 days"],
+            ],
+            // Lines of a file, one below the other
+            &[
+                &["name:", "SMTP_PASSWORD"],
+                &["name:", "TRACE_ID"],
+                &["value:", "8f14b71b-c26f-444f-9f04-4423c70696aa"],
+            ],
             // A settings page: nothing says it's a table.
             &[
                 &["Password"],
