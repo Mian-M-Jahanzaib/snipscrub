@@ -1,8 +1,8 @@
 //! Logins in one piece: URLs with a password in them
-//! (`postgres://app:...@10.0.0.5/prod`) and database connection strings
-//! (`Server=db;User Id=sa;Password=...;`). Those of a database are hidden
-//! whole, as they also say where it is; in a web address, only the user and
-//! password are.
+//! (`postgres://app:...@10.0.0.5/prod`), with or without what the URL starts
+//! with, and database connection strings (`Server=db;User Id=sa;Password=...;`).
+//! Those of a database are hidden whole, as they also say where it is; in a
+//! web address, only the user and password are.
 
 use super::named;
 use super::{Match, SOFT, Text, number};
@@ -14,6 +14,8 @@ const LONGEST: usize = 128;
 /// What ends a URL, besides a space.
 const URL_ENDS: &str = "\"'`<>()[]{},;|";
 const QUOTES: &str = "\"'`";
+/// What comes before a name or an address, not before a password.
+const NOT_USERS: &[&str] = &["mailto", "sip", "sips", "acct", "xmpp"];
 
 pub(super) fn find(text: &Text) -> Vec<Match> {
     let c = &text.chars;
@@ -21,6 +23,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     let mut k = 0;
     while k < c.len() {
         let login = url(c, k)
+            .or_else(|| bare(c, k))
             .map(|chars| (URL, chars))
             .or_else(|| connection(c, k).map(|chars| (CONNECTION, chars)));
         k = match login {
@@ -53,6 +56,36 @@ fn url(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
         return Some(skip(slashes + 2)..host - 1);
     }
     Some(start..url_end(c, host))
+}
+
+/// The login at `k` without the start of a URL, or with one that was
+/// misread: `app:...@10.0.0.5:5432/prod`, or `app:...@tcp(10.0.0.5:3306)/prod`
+/// in Go. The port tells it from other text with a `:` and an `@`.
+fn bare(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
+    let in_name = |c: &char| c.is_ascii_alphanumeric() || "._%+-".contains(*c);
+    let inside = k > 0 && (in_name(&c[k - 1]) || c[k - 1] == '/' || c[k - 1] == ':');
+    let name = c[k..].iter().take_while(|c| in_name(c)).count();
+    if inside || name == 0 || c.get(k + name) != Some(&':') {
+        return None;
+    }
+    let user: String = c[k..k + name].iter().collect();
+    if NOT_USERS.contains(&user.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let rest = &c[k + name + 1..];
+    let password = rest.iter().take(LONGEST).position(|&c| c == '@')?;
+    let host = after_login(c, k).filter(|_| password >= 3 && !rest[..password].contains(&SOFT))?;
+    if c[host..].starts_with(&['t', 'c', 'p', '(']) {
+        return Some(k..host - 1);
+    }
+    let len = c[host..].iter().take_while(|c| in_name(c)).count();
+    let port = c[(host + len + 1).min(c.len())..].iter();
+    let digits = port.take_while(|c| c.is_ascii_digit()).count();
+    let after = c.get(host + len + 1 + digits);
+    let has_port = c.get(host + len) == Some(&':')
+        && matches!(digits, 2..=5)
+        && !after.is_some_and(|c| c.is_alphanumeric());
+    (len > 0 && has_port).then(|| k..url_end(c, host))
 }
 
 /// Where the host starts, after `user:password@` at `from`. The user's name
@@ -248,6 +281,33 @@ mod tests {
             text.string(find(&text)[0].chars.clone()),
             "mysql://a:IuD9Xr@db.riverside.example.net/x"
         );
+    }
+
+    #[test]
+    fn hides_logins_without_the_start_of_a_url() {
+        // `://` misread, and Go's way of writing one.
+        assert_eq!(
+            url_in(&[
+                "CACHE_URL=redis",
+                ":77",
+                "app:k2h8Qx9@192.168.3.4:6379/0",
+                "ok"
+            ]),
+            Some("app:k2h8Qx9@192.168.3.4:6379/0".into())
+        );
+        assert_eq!(
+            url_in(&["dsn", ":=", "\"app:k2h8Qx9@tcp(127.0.0.1:3306)/billing\""]),
+            Some("app:k2h8Qx9".into())
+        );
+        for words in [
+            &["image:", "postgres:16@sha256:4853cda1b2"][..],
+            &["INVITE", "sip:lena@10.0.0.5:5060"],
+            &["mailto:lena@example.com:"],
+            &["10:42", "lena@example.com"],
+            &["app:****@db.example.com:5432"],
+        ] {
+            assert_eq!(logins(words), vec![], "{words:?}");
+        }
     }
 
     #[test]

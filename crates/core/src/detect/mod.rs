@@ -18,6 +18,7 @@
 mod card;
 mod clean;
 mod email;
+mod formats;
 mod ip;
 mod keys;
 mod login;

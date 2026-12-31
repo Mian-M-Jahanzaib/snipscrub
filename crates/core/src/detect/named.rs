@@ -3,18 +3,20 @@
 //! value after the name is hidden, not the name. How much the value has to
 //! look like a secret depends on how it's written: in quotes or in a `.env`
 //! line almost anything counts, while in a sentence most words after
-//! `password` are just words. After `key` alone, only what looks random is
-//! hidden.
+//! `password` are just words. After `key` or `cookie` alone, only what looks
+//! random is hidden.
 
 use std::ops::Range;
 
 use super::keys::{look_alike, word_at};
 use super::number::{space, words_before};
-use super::{Hit, Match, SOFT, Text, WordList};
+use super::{Hit, Match, SOFT, THIN, Text, WordList};
 use crate::Rect;
 
 const PASSWORD: &str = "password";
 const SECRET: &str = "secret";
+/// What a site knows a visitor by: whoever has it is logged in.
+const SESSION: &str = "session";
 
 /// Names of secrets, as the words they end in. `API_KEY`, `apiKey` and
 /// `api key` all end in `api`, `key`.
@@ -49,6 +51,8 @@ const NAMES: &[(&str, &[&str])] = &[
     (SECRET, &["master", "key"]),
     (SECRET, &["license", "key"]),
     (SECRET, &["app", "key"]),
+    (SESSION, &["session", "id"]),
+    (SESSION, &["sessid"]),
 ];
 /// Shorter words than this need something in front that isn't a letter:
 /// `sessionsecret` ends in a name, `compass` doesn't.
@@ -63,6 +67,8 @@ const HINTS: &[&str] = &[
     "password",
     "credential",
     "credentials",
+    "session",
+    "cookie",
 ];
 /// Words that say it isn't one, but a hash or a public key.
 const OTHER_KEYS: &[&str] = &[
@@ -70,7 +76,13 @@ const OTHER_KEYS: &[&str] = &[
     "publishable",
     "cache",
     "hash",
+    "sha1",
     "sha256",
+    "sha512",
+    "checksum",
+    "digest",
+    "integrity",
+    "etag",
     "fingerprint",
     "commit",
     "gpg",
@@ -79,8 +91,10 @@ const OTHER_KEYS: &[&str] = &[
 const NEAR: usize = 8;
 /// The shortest secret looked for in the rest of the image.
 const AGAIN: usize = 6;
-/// The shortest random-looking value, and the shortest made of hex digits.
+/// The shortest random-looking value, the shortest without both small letters
+/// and capitals, and the shortest made of hex digits.
 const RANDOM: usize = 20;
+const RANDOM_ONE_CASE: usize = 24;
 const RANDOM_HEX: usize = 32;
 /// Values that say something about the secret and aren't one.
 const PLAIN_WORDS: &[&str] = &[
@@ -240,7 +254,7 @@ pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
 /// log line or a command's output.
 pub(super) fn find_again(texts: &[Text], hits: &[Hit]) -> Vec<Hit> {
     let mut again = Vec::new();
-    for rule in [PASSWORD, SECRET] {
+    for rule in [PASSWORD, SECRET, SESSION] {
         let values = hits
             .iter()
             .filter(|hit| hit.rule == rule)
@@ -285,7 +299,8 @@ fn line_below(a: &Rect, b: &Rect) -> Option<f32> {
 /// The rule of the name that ends `c`, if it's one of `NAMES`, and whether
 /// a `:` or `=` follows it.
 fn ends_in_name(c: &[char]) -> Option<(Option<&'static str>, bool)> {
-    let is_sign = |&&c: &&char| QUOTES.contains(c) || matches!(c, ':' | '=' | ' ' | SOFT);
+    // The OCR reads a `:` as `•` at times.
+    let is_sign = |&&c: &&char| QUOTES.contains(c) || matches!(c, ':' | '=' | '•' | ' ' | SOFT);
     let signs = c.iter().rev().take_while(is_sign).count();
     let mut end = c.len() - signs;
     let signed = c[end..].iter().any(|c| matches!(c, ':' | '='));
@@ -327,7 +342,16 @@ fn named_at(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
     let (rule, name) = name_before(c, end)?;
     let (start, sign, quoted) = value_start(c, name, end)?;
     let value = value(c, start, quoted, sign);
-    let line = name_starts_run(c, name) && value.end + 2 >= c.len();
+    let ends_run = value.end + 2 >= c.len();
+    let line = name_starts_run(c, name) && ends_run;
+    let sign = match words_before(c, name, 2).last() {
+        // `user root pass hunter2`
+        Some(word) if ends_run && sign == Sign::Space && rule == PASSWORD => {
+            let login = LOGIN_WORDS.contains(&word.as_str());
+            if login { Sign::Is } else { sign }
+        }
+        _ => sign,
+    };
     let text = string(c, &value);
     let named = !names_itself(c, name..end, &text) && !of_assembly(c, end);
     (named && likely(rule, &text, sign, quoted, line)).then_some((rule, value))
@@ -416,13 +440,17 @@ fn word_before(c: &[char], end: usize, word: &str) -> Option<usize> {
 /// `partnerKey`, and don't say it's something else.
 fn hinted(words: &[String]) -> bool {
     let hint = |word: &String| HINTS.iter().any(|hint| word.ends_with(hint));
+    // `connect.sid`, the usual name of a session's cookie in Node
+    let express = words.windows(2).any(|pair| pair == ["sid", "connect"]);
     let other = |word: &String| OTHER_KEYS.contains(&word.as_str());
-    let id = words.first().is_some_and(|word| word == "id");
-    words.iter().any(hint) && !words.iter().any(other) && !id
+    let session = words.get(1).is_some_and(|word| word.ends_with("session"));
+    let id = words.first().is_some_and(|word| word == "id") && !session;
+    (words.iter().any(hint) || express) && !words.iter().any(other) && !id
 }
 
 /// The values that look random: 20 characters or more of mixed letters and
-/// digits, or 32 hex digits. Links and SSH public keys are left out.
+/// digits, 24 if the letters are all small or all capitals, or 32 hex
+/// digits. Links and SSH public keys are left out.
 fn random_values(text: &Text) -> impl Iterator<Item = Range<usize>> {
     let c = &text.chars;
     let of_value = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '_' | '-' | SOFT);
@@ -456,8 +484,7 @@ fn looks_random(value: &str) -> bool {
     // `51EEE242-AD87-11d3-9C1E-0090278BBD99` is an id, and
     // `KEY_ISO_Level2_Latch` a name.
     let parts: Vec<&str> = value.split('_').collect();
-    let id = value.split('-').map(str::len).eq([8, 4, 4, 4, 12]);
-    if id || (parts.len() >= 3 && parts.iter().all(|part| is_word(part))) {
+    if is_uuid(value) || (parts.len() >= 3 && parts.iter().all(|part| is_word(part))) {
         return false;
     }
     // In random text, most characters are of another kind than the one
@@ -475,8 +502,16 @@ fn looks_random(value: &str) -> bool {
         .count();
     let mixed = value.contains(|c: char| c.is_ascii_lowercase())
         && value.contains(|c: char| c.is_ascii_uppercase());
+    if !mixed {
+        let plain = value.chars().all(|c| c.is_ascii_alphanumeric());
+        return plain && value.len() >= RANDOM_ONE_CASE && changes * 4 >= value.len();
+    }
     let random = changes * 5 >= value.len() * 2 && in_words(value) * 5 < value.len() * 3;
-    mixed && value.len() >= RANDOM && random
+    value.len() >= RANDOM && random
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.split('-').map(str::len).eq([8, 4, 4, 4, 12])
 }
 
 /// Whether `part` is written like a word in a name: `iso`, `ISO`, `Level2`.
@@ -567,6 +602,7 @@ fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
     while let Some(&ch) = c.get(end) {
         let dash = ch == '-' && space(c, end + 1) && end > k;
         let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
+        let in_word = |k: usize| c.get(k).is_some_and(|c| c.is_alphanumeric());
         match ch {
             ':' | '=' => (set, quoted) = (true, false),
             '!' if !set && c.get(end + 1) == Some(&'=') => {}
@@ -576,6 +612,10 @@ fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
             '.' if space(c, end + 1) && quote(end + 2) => quoted = false,
             // `b"..."` and `f"..."` in code
             'b' | 'f' | 'r' | 'u' if set && !quoted && quote(end + 1) => {}
+            // A quote read twice, with a letter between: `"I"MightyMaple`
+            _ if quoted && THIN.contains(&ch) && quote(end + 1) && in_word(end + 2) => {
+                quoted = false;
+            }
             _ if QUOTES.contains(ch) && !quoted => quoted = true,
             _ => break,
         }
@@ -660,6 +700,10 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
     let word = value.trim_matches(|c: char| !c.is_alphanumeric());
     let plain = PLAIN_WORDS.contains(&word.to_lowercase().as_str());
     if length < 4 || plain || stands_in(value) || pair(value) {
+        return false;
+    }
+    // A session's key is long. Its UUID is most often its number in a list.
+    if rule == SESSION && (!digit || length < 12 || is_uuid(value)) {
         return false;
     }
     if !lower && !upper {
@@ -924,6 +968,7 @@ mod tests {
             ("Temporary password: H*ZtD9VsRB. Please", "H*ZtD9VsRB"),
             ("office wifi password is correct-horse-9", "correct-horse-9"),
             ("server 192.0.2.30 user root pass Dr4gon$F1y", "Dr4gon$F1y"),
+            ("user root pass correct-horse-9", "correct-horse-9"),
             ("pw: Tr0ub4dor&3", "Tr0ub4dor&3"),
             ("Contraseña: Winter2026!", "Winter2026!"),
             ("Mot de passe : Winter2026!", "Winter2026!"),
@@ -954,6 +999,19 @@ mod tests {
             ("password: 1024u33x", "1024u33x"),
             ("if password == \"hunter2\":", "hunter2"),
             ("SECRET = b\"k2h8\"", "k2h8"),
+            // Cookies of a login
+            (
+                "Cookie: theme=dark; PHPSESSID=el4ukv0kqbvoirg7nkp4dncpk3; lang=en",
+                "el4ukv0kqbvoirg7nkp4dncpk3",
+            ),
+            (
+                "Set-Cookie: sessionid=gpl4qfkrbh7vyi8f; Path=/",
+                "gpl4qfkrbh7vyi8f",
+            ),
+            (
+                "ASP.NET_SessionId=hyqvpl45bq1lxpfqvhl5fyqr",
+                "hyqvpl45bq1lxpfqvhl5fyqr",
+            ),
             (
                 "office wifi password is P@ssword-Staging",
                 "P@ssword-Staging",
@@ -974,10 +1032,16 @@ mod tests {
             for line in [
                 format!("here's the staging key, rotate it after the demo: {value}"),
                 format!("partnerKey: \"{value}\","),
+                format!("Cookie: session={value}; lang=en"),
                 format!("signingKey={value}"),
             ] {
                 assert_eq!(one(&line), Some(value.clone()), "{line}");
             }
+            // `%3A` is a colon, and too close to leave out.
+            assert_eq!(
+                one(&format!("connect.sid=s%3A{value}")),
+                Some(format!("3A{value}"))
+            );
             // Hashes, public keys and other keys
             for line in [
                 format!("gpg: using RSA key {value}"),
@@ -998,6 +1062,8 @@ mod tests {
             "key: MyCompany2026ProductLaunchPlan".to_string(),
             "SetKey: Dot11ExtSetKeyMappingKey1".to_string(),
             "partnerKey: order_id2".to_string(),
+            "session: mycompany2026productlaunchplan".to_string(),
+            format!("cookie integrity sha512-{}", key("", 86)),
         ] {
             assert_eq!(secrets(&line), vec![], "{line}");
         }
@@ -1018,6 +1084,7 @@ mod tests {
             // Signs that two passes both read, and a lost `_`.
             ("\"PASSWORD\": \": \"LuckyMaple2568\",", "LuckyMaple2568"),
             ("\"PASSWORD\":\". \"S3cure#Admin\",", "S3cure#Admin"),
+            ("\"PASSWORD\": \"I\"MightyMaple359$\",", "MightyMaple359$"),
             ("DB_PASSWORD=letmein 2026", "letmein 2026"),
             ("AWS SECRET ACCESSs_KEY=\"ApsRkBnag\"", "ApsRkBnag"),
         ] {
@@ -1057,6 +1124,13 @@ mod tests {
                 ("\"Issuer\":", 0.0, 20.0),
             ]),
             vec!["f962916a7c78cee2"]
+        );
+        assert_eq!(
+            apart(&[
+                ("\"PASSWORD\" •", 0.0, 0.0),
+                ("\"ccQ$pbc8hFAqGR8p\",", 90.0, 0.0),
+            ]),
+            vec!["ccQ$pbc8hFAqGR8p"]
         );
         assert_eq!(
             apart(&[
@@ -1225,9 +1299,16 @@ mod tests {
             "$out = $as->{pass} ? \"PASS\" : \"FAIL\";",
             "root / 'foo.txt').read_text(",
             "2 GiB, pass force_zip64 to use",
+            "the user may pass utf8mb4 as the charset",
             "HKEY\\CLSID\\{51EEE242-AD87-11d3-9C1E-0090278BBD99}",
             "password: str",
             "SecurityKey = \"security-key\",",
+            "sessionId: string",
+            "session_id: 42",
+            "session_id: order-2",
+            "\"sid\":\"20190408T191610.507018Z-H9b68c35f-P000059a8\"",
+            "session id 51eee242-ad87-41d3-9c1e-0090278bbd99",
+            "Session ID: 51eee242-ad87-41d3-9c1e-0090278bbd99",
             "System.Data, PublicKeyToken=b77a5c561934e089",
             // Text
             "Password: Required",

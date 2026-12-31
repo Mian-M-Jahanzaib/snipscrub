@@ -46,11 +46,13 @@ pub(super) fn group(chars: &[char], at: usize) -> Option<Group> {
 /// themselves they're a word: only the digits around them, for the rule to
 /// check, make them a number.
 pub(super) fn letters(chars: &[char], at: usize) -> Option<Group> {
-    let digits: Vec<u32> = chars.get(at..)?.iter().map_while(|&c| digit(c)).collect();
+    // Among them, a zero with a dot in it may also be an `a`.
+    let read = |&c: &char| if c == 'a' { Some(0) } else { digit(c) };
+    let digits: Vec<u32> = chars.get(at..)?.iter().map_while(read).collect();
     let end = at + digits.len();
     let cut = chars.get(end).is_some_and(|c| c.is_alphanumeric());
     let only_letters = chars[at..end].iter().all(|c| !c.is_ascii_digit());
-    (digits.len() > 1 && only_letters && !cut).then_some(Group {
+    (!digits.is_empty() && only_letters && !cut).then_some(Group {
         chars: at..end,
         digits,
         sure: 0,

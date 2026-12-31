@@ -57,6 +57,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
             && (c[end].is_ascii_alphanumeric()
                 || matches!(c[end], '.' | '-')
                 || comma_for_dot(c, at + 1, end)
+                || before_dot(c, at + 1, end)
                 || cut(end))
         {
             end += 1;
@@ -70,7 +71,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         let host: Vec<char> = c[at + 1..end]
             .iter()
             .copied()
-            .filter(|&c| c != SOFT)
+            .filter(|&c| c != SOFT && c != ' ')
             .collect();
         let name: String = c[start..at].iter().filter(|&&c| c != SOFT).collect();
         if start < at && domain(&host) && !KOTLIN.contains(&name.as_str()) {
@@ -122,6 +123,16 @@ fn comma_for_dot(c: &[char], from: usize, k: usize) -> bool {
         && k > from
         && !c[from..k].contains(&'.')
         && c.get(k + 1).is_some_and(char::is_ascii_alphanumeric)
+}
+
+/// Whether the space at `k` is before the first dot of the domain that starts
+/// at `from`, where no space is: `lena@quartz .example.org`.
+fn before_dot(c: &[char], from: usize, k: usize) -> bool {
+    matches!(c[k], ' ' | SOFT)
+        && k > from
+        && !c[from..k].contains(&'.')
+        && c.get(k + 1) == Some(&'.')
+        && c.get(k + 2).is_some_and(char::is_ascii_lowercase)
 }
 
 /// Whether the text before `start`, back to a space, holds `://`.
@@ -289,6 +300,11 @@ mod tests {
         assert_eq!(
             emails(&["to", "mensah@example.test"]),
             vec!["mensah@example.test"]
+        );
+        // A space before the first dot.
+        assert_eq!(
+            emails(&["user=noor@quartz", ".example.org", "."]),
+            vec!["noor@quartz .example.org"]
         );
         // The first dot read as a comma. In a list, it ends the address.
         assert_eq!(

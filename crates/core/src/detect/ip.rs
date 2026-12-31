@@ -61,9 +61,9 @@ pub(super) fn could_be(value: &str) -> bool {
 }
 
 /// Whether an address that starts with `first` says nothing about anyone:
-/// this PC's own, `0.0.0.0` and netmasks.
+/// this PC's own, `0.0.0.0` and netmasks. `283` is 203 misread (see `value`).
 fn for_nobody(first: u32) -> bool {
-    matches!(first, 0 | 127 | 224..)
+    matches!(first, 0 | 127 | 224..) && !matches!(first, 260..=269 | 280..=289)
 }
 
 /// Where an IPv4 address starting at `at` ends, if one does.
@@ -137,9 +137,9 @@ fn octet(c: &[char], at: usize) -> Option<Group> {
     Some(octet)
 }
 
-/// 10 read as two letters, as in `HOST-IO.2.54.192`.
+/// 10 read as two letters, as in `HOST-IO.2.54.192` or `-h Ie.59.69.247`.
 fn ten(c: &[char], at: usize) -> Option<Group> {
-    matches!(c.get(at..at + 2), Some(['I' | 'l', 'O' | 'o'])).then(|| Group {
+    matches!(c.get(at..at + 2), Some(['I' | 'l', 'O' | 'o' | 'e'])).then(|| Group {
         chars: at..at + 2,
         digits: vec![1, 0],
         sure: 0,
@@ -359,6 +359,9 @@ mod tests {
             (&["203.0.113202"], "203.0.113202"),
             // A whole number read as letters.
             (&["from", "198.51.", "lee.", "77"], "198.51. lee. 77"),
+            (&["2e3.a.113.59"], "2e3.a.113.59"),
+            (&["-h", "Ie", ".59.69.2U7", "-u"], "Ie .59.69.2U7"),
+            (&["from", "283.8.113.194"], "283.8.113.194"),
         ] {
             assert_eq!(addresses(words), vec![read], "{words:?}");
         }

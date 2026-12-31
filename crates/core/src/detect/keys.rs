@@ -1,142 +1,35 @@
 //! Keys and tokens whose format gives them away: a known prefix, then a run
-//! of the characters such a key is made of. Publishable keys (`pk_live_`)
-//! and masked ones (`sk_live_...4242`) don't have that shape, so they stay.
+//! of the characters such a key is made of (see `formats`). Publishable keys
+//! (`pk_live_`) and masked ones (`sk_live_...4242`) don't have that shape, so
+//! they stay. The tokens of chat bots have no prefix, but parts of a known
+//! length.
 
+use super::formats::{FORMATS, Format};
 use super::{Match, SOFT, Text};
 
-struct Format {
-    rule: &'static str,
-    /// Any of these starts the key, matched loosely (see `prefix_end`).
-    prefixes: &'static [&'static str],
-    /// Characters of the rest of the key, besides letters and digits.
-    extra: &'static str,
-    /// Fewest and most characters after the prefix. The fewest is a few
-    /// under the usual length, so a dropped character doesn't hide a key.
-    min: usize,
-    max: usize,
-}
-
-const ANY: usize = usize::MAX;
+/// Words before a key that the OCR reads without the space: `key issk-...`.
+const WORDS_BEFORE: &[&str] = &["is", "key", "token", "secret", "to", "with", "use"];
 
 /// Kinds of keys on a security key, as SSH names them:
 /// `sk-ssh-ed25519-cert-v01@openssh.com`.
 const ALGORITHMS: &[&str] = &["sk-ssh-", "sk-ecdsa-"];
 
-/// The formats v0.1 knows. The first that matches wins.
-const FORMATS: &[Format] = &[
-    Format {
-        rule: "aws-access-key",
-        prefixes: &["AKIA", "ASIA"],
-        extra: "",
-        min: 14,
-        max: 20,
-    },
-    Format {
-        rule: "github-token",
-        prefixes: &["github_pat_"],
-        extra: "_",
-        min: 60,
-        max: ANY,
-    },
-    Format {
-        rule: "github-token",
-        prefixes: &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
-        extra: "",
-        min: 30,
-        max: ANY,
-    },
-    Format {
-        rule: "gitlab-token",
-        prefixes: &["glpat-"],
-        extra: "_-",
-        min: 16,
-        max: ANY,
-    },
-    Format {
-        rule: "stripe-key",
-        prefixes: &["sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"],
-        extra: "",
-        min: 16,
-        max: ANY,
-    },
-    Format {
-        rule: "slack-token",
-        prefixes: &["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xoxe-"],
-        extra: "-",
-        min: 10,
-        max: ANY,
-    },
-    Format {
-        rule: "slack-webhook",
-        prefixes: &[
-            "https://hooks.slack.com/services/",
-            "hooks.slack.com/services/",
-        ],
-        extra: "/",
-        min: 20,
-        max: ANY,
-    },
-    Format {
-        rule: "sk-key",
-        prefixes: &["sk-"],
-        extra: "_-",
-        min: 20,
-        max: ANY,
-    },
-    Format {
-        rule: "google-api-key",
-        prefixes: &["AIza"],
-        extra: "_-",
-        min: 30,
-        max: ANY,
-    },
-    Format {
-        rule: "sendgrid-key",
-        prefixes: &["SG."],
-        extra: "_.-",
-        min: 55,
-        max: ANY,
-    },
-    Format {
-        rule: "npm-token",
-        prefixes: &["npm_"],
-        extra: "",
-        min: 30,
-        max: ANY,
-    },
-    Format {
-        rule: "shopify-token",
-        prefixes: &["shpat_", "shpss_", "shpca_", "shppa_"],
-        extra: "",
-        min: 28,
-        max: ANY,
-    },
-    // A JSON web token: base64 of `{"`, then the rest of its three parts.
-    Format {
-        rule: "jwt",
-        prefixes: &["eyJ"],
-        extra: "_.-",
-        min: 27,
-        max: ANY,
-    },
-    // An SSH key's fingerprint, as `ssh-keygen -l` and `ssh` print it. The
-    // most keeps out the 64-character hex digests of container images.
-    Format {
-        rule: "ssh-fingerprint",
-        prefixes: &["SHA256:"],
-        extra: "+/",
-        min: 38,
-        max: 46,
-    },
-];
+/// After a prefix without a sign, a key this long has a digit in it, and a
+/// name in code often has none: `cio` starts one, and `Close...` looks alike.
+const LONG: usize = 30;
 
 pub(super) fn find(text: &Text) -> Vec<Match> {
     let chars = &text.chars;
     let mut found = Vec::new();
     let mut at = 0;
+    // Where the letters and digits right before `at` start.
+    let mut word = 0;
     while at < chars.len() {
+        if at > 0 && !chars[at - 1].is_ascii_alphanumeric() {
+            word = at;
+        }
         // A key starts a piece of text: `KEY=ghp_...`, not `xghp_...`.
-        let starts = at == 0 || !chars[at - 1].is_ascii_alphanumeric();
+        let starts = word == at || is_word_before(&chars[word..at]);
         match starts.then(|| key_at(text, at)).flatten() {
             Some((rule, end)) => {
                 found.push(Match {
@@ -151,22 +44,76 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     found
 }
 
+fn is_word_before(word: &[char]) -> bool {
+    let word = word.iter().map(char::to_ascii_lowercase);
+    WORDS_BEFORE
+        .iter()
+        .any(|before| word.clone().eq(before.chars()))
+}
+
 /// The rule and end of a key starting at `at`, if one does.
 fn key_at(text: &Text, at: usize) -> Option<(&'static str, usize)> {
-    FORMATS.iter().find_map(|format| {
+    let known = FORMATS.iter().find_map(|format| {
         format.prefixes.iter().find_map(|prefix| {
-            let body = prefix_end(text, at, prefix)?;
-            let end = body_end(text, body, format);
+            let start = prefix_end(text, at, prefix)?;
+            let end = body_end(text, start, format);
             let is_name = |name: &str| text.string(at..end).starts_with(name);
             if ALGORITHMS.iter().any(|name| is_name(name)) {
                 return None;
             }
-            let len = text.chars[body..end].iter().filter(|&&c| c != SOFT).count();
-            (format.min..=format.max)
-                .contains(&len)
-                .then_some((format.rule, end))
+            let body = text.string(start..end);
+            let len = body.chars().count();
+            let whole = (format.min..=format.max).contains(&len);
+            let digit = body.contains(|c: char| c.is_ascii_digit());
+            let sign = text
+                .string(at..start)
+                .contains(|c: char| !c.is_alphanumeric());
+            let key = digit || sign || len < LONG;
+            (whole && key && !filled_in(&body)).then_some((format.rule, end))
         })
-    })
+    });
+    known.or_else(|| Some(("bot-token", bot_token(&text.chars, at)?)))
+}
+
+/// Whether `body` only fills the place of a key, as in `ghp_xxxxxxxx`: with
+/// one or two different letters.
+fn filled_in(body: &str) -> bool {
+    let mut letters: Vec<char> = body.to_ascii_lowercase().chars().collect();
+    letters.retain(|c| c.is_ascii_alphanumeric());
+    letters.sort_unstable();
+    letters.dedup();
+    letters.len() <= 2
+}
+
+/// Where a chat bot's token starting at `at` ends: Telegram's is the bot's
+/// number, `:AA` and 33 characters, Discord's three parts with dots between.
+fn bot_token(c: &[char], at: usize) -> Option<usize> {
+    let part = |from: usize| {
+        let rest = c.get(from..).unwrap_or_default().iter();
+        let len = rest.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        from + len.count()
+    };
+    let random = |range: std::ops::Range<usize>| {
+        let has = |kind: fn(&char) -> bool| c[range.clone()].iter().any(kind);
+        has(char::is_ascii_digit) && has(char::is_ascii_lowercase) && has(char::is_ascii_uppercase)
+    };
+    let first = part(at);
+    let number = c[at..first].iter().all(char::is_ascii_digit);
+    if number && matches!(first - at, 8..=10) && c.get(first) == Some(&':') {
+        let end = part(first + 1);
+        let body = first + 1..end;
+        let telegram = matches!(body.len(), 33..=37) && c[body.clone()].starts_with(&['A', 'A']);
+        return (telegram && random(body)).then_some(end);
+    }
+    let second = part(first + 1);
+    let end = part(second + 1);
+    let discord = matches!(c.get(at), Some('M'..='O'))
+        && matches!(first - at, 23..=28)
+        && c.get(first) == Some(&'.')
+        && matches!(second - first, 7..=8)
+        && c.get(second) == Some(&'.')
+        && matches!(end - second, 28..=41);
+    (discord && random(at..first) && random(second + 1..end)).then_some(end)
 }
 
 /// Where `prefix` ends if it starts at `at`. Matched loosely, as OCR reads
@@ -178,6 +125,10 @@ fn key_at(text: &Text, at: usize) -> Option<(&'static str, usize)> {
 /// skipped.
 fn prefix_end(text: &Text, at: usize, prefix: &str) -> Option<usize> {
     let chars = &text.chars;
+    // Most don't get further than this.
+    if look_alike(prefix.chars().next()?) != look_alike(*chars.get(at)?) {
+        return None;
+    }
     let can_drop = prefix.chars().filter(char::is_ascii_alphanumeric).count() >= 4;
     let mut k = at;
     for (n, want) in prefix.chars().enumerate() {
@@ -333,6 +284,73 @@ mod tests {
                 format!("{}.{}.{}", key("eyJ", 33), key("eyJ", 20), key("", 43)),
             ),
             ("ssh-fingerprint", key("SHA256:", 43)),
+            ("aws-session-token", key("IQoJb3JpZ2luX2Vj", 300)),
+            ("google-oauth", key("GOCSPX-", 28)),
+            ("google-oauth", key("ya29.", 200)),
+            ("google-oauth", key("1//0", 60)),
+            ("digitalocean-token", key("dop_v1_", 64)),
+            ("heroku-key", key("HRKU-AA", 58)),
+            ("fly-token", key("fo1_", 43)),
+            ("netlify-token", key("nfp_", 36)),
+            ("supabase-key", key("sbp_", 40)),
+            ("supabase-key", key("sb_secret_", 31)),
+            ("planetscale-token", key("pscale_pw_", 43)),
+            ("databricks-token", key("dapi", 32)),
+            (
+                "tailscale-key",
+                format!("{}-{}", key("tskey-auth-", 11), key("", 32)),
+            ),
+            ("openshift-token", key("sha256~", 43)),
+            ("gitlab-token", key("glrt-", 20)),
+            (
+                "gitlab-token",
+                format!("{}.01.{}", key("glpat-", 27), key("", 9)),
+            ),
+            ("atlassian-token", key("ATATT3xFfGF0", 180)),
+            ("atlassian-token", key("ATBB", 32)),
+            ("pypi-token", key("pypi-AgEIcHlwaS5vcmc", 100)),
+            ("rubygems-key", key("rubygems_", 48)),
+            ("crates-io-token", key("cio", 32)),
+            ("nuget-key", key("oy2", 43)),
+            ("docker-token", key("dckr_pat_", 27)),
+            ("sonar-token", key("squ_", 40)),
+            ("pulumi-token", key("pul-", 40)),
+            ("vault-token", key("hvs.", 24)),
+            ("doppler-token", key("dp.pt.", 43)),
+            (
+                "1password-key",
+                format!("{}-{}", key("A3-", 6), "A2B3C-4D5E6-F7G8H-J9K2M-N3P4Q"),
+            ),
+            ("age-key", key("AGE-SECRET-KEY-1", 58)),
+            ("square-token", key("sq0atp-", 22)),
+            ("slack-token", key("xapp-1-", 60)),
+            (
+                "discord-webhook",
+                format!(
+                    "https://discord.com/api/webhooks/{}/{}",
+                    "123456789012345678",
+                    key("", 68)
+                ),
+            ),
+            ("facebook-token", key("EAAG", 180)),
+            ("grafana-token", format!("{}_1a2b3c4d", key("glsa_", 32))),
+            ("newrelic-key", key("NRAK-", 27)),
+            ("sentry-token", key("sntryu_", 64)),
+            ("linear-key", key("lin_api_", 40)),
+            ("notion-token", key("ntn_", 46)),
+            ("figma-token", key("figd_", 40)),
+            (
+                "postman-key",
+                format!("{}-{}", key("PMAK-", 24), key("", 34)),
+            ),
+            ("dropbox-token", key("sl.", 140)),
+            ("api-token", key("hf_", 34)),
+            ("api-token", key("gsk_", 52)),
+            ("bot-token", key("1234567890:AA", 33)),
+            (
+                "bot-token",
+                format!("{}.Gh2x_Q.{}", key("MT", 24), key("", 38)),
+            ),
         ];
         for (rule, value) in cases {
             let line = format!("TOKEN=\"{value}\"");
@@ -413,6 +431,19 @@ mod tests {
     }
 
     #[test]
+    fn finds_keys_stuck_to_the_word_before() {
+        let value = key("sk-proj-", 48);
+        for word in ["is", "Key"] {
+            let glued = format!("{word}{value}");
+            assert_eq!(
+                keys(&["the", glued.as_str(), "now"]),
+                vec![("sk-key", value.clone())],
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
     fn leaves_look_alikes_alone() {
         let masked_dots = key("sk_live_...", 4);
         let masked_bullets = key("sk_live_••••••••", 4);
@@ -420,6 +451,8 @@ mod tests {
         let digest = format!("sha256:{}", "3b4f".repeat(16));
         let too_short = key("ghp_", 12);
         let inside_a_word = key("risk-", 30);
+        let filled_in = format!("ghp_{}", "x".repeat(36));
+        let some_filled_in = format!("xoxb-{}-{}", "X".repeat(12), "X".repeat(12));
         let commit = "7604ef17282a880005dced762a63989d3a6fbec0";
         for words in [
             [masked_dots.as_str()],
@@ -430,6 +463,11 @@ mod tests {
             ["sk-ecdsa-sha2-nistp256@openssh.com"],
             [too_short.as_str()],
             [inside_a_word.as_str()],
+            [filled_in.as_str()],
+            [some_filled_in.as_str()],
+            ["secretManagerClientConfigurationBuilderFactory"],
+            ["CloseThreadpoolCleanupGroupMembers"],
+            ["1735689600:AAPL"],
             [commit],
             ["SKIP-LIST-ITEMS"],
         ] {
