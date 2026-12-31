@@ -31,7 +31,7 @@ status: in progress
 - [x] Verify: read the output again and confirm nothing covered is readable ([0015](decisions/0015-look-again-until-nothing-shows.md))
 - [x] `snipscrub clean` (`scan` came with the first rules)
 - [x] Eval reports detection accuracy and false alarms (`snipscrub-eval detect`), and false alarms in plain text (`text`, [0017](decisions/0017-test-rules-on-what-they-werent-made-for.md))
-- [ ] CI on GitHub Actions: tests, clippy, and a check that no networking library is in the build ([0007](decisions/0007-no-network-access.md))
+- [x] CI on GitHub Actions (`.github/`): tests, clippy, and a check that no networking library is in the build ([0007](decisions/0007-no-network-access.md))
 
 Check: eval numbers meet the bar set in M1, and CI is green.
 

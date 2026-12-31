@@ -2,5 +2,7 @@
 *.png binary
 *.jpg binary
 *.jpeg binary
+# Git Bash can't run a script with Windows line endings.
+*.sh text eol=lf
 # Model files stay byte-for-byte as published, so their checksums can be checked.
 crates/core/models/*/** binary

@@ -1,0 +1,81 @@
+# The checks from CONTRIBUTING.md, for every push to main and every pull request, and that
+# nothing in the build can use the network (docs/decisions/0007).
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Pinned, as a newer one may come with new lints.
+      RUST: "1.101"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST"
+      - name: No networking library in the build
+        run: bash .github/no-network.sh
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Build the tray app's page
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  oldest-rust:
+    name: Oldest Rust
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check with the oldest version Cargo.toml allows
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\([0-9.]*\)".*/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal
+          cargo "+$oldest" check --workspace --locked
+
+  # Reading text needs Windows so far, but the rules, the painting and their tests don't.
+  linux:
+    name: Rules on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test
+        run: cargo test --locked
