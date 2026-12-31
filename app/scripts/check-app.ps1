@@ -1,6 +1,7 @@
 # Checks the built tray app the way a user would use it: the icon, its menu, the
-# window, closing it, starting the app again, and Quit. While the window is open it also watches for
-# network connections, which there must be none of (docs/decisions/0007, 0011).
+# window, closing it, starting the app again, and Quit. While the window is open
+# it also watches for network connections, which there must be none of
+# (docs/decisions/0007, 0011).
 #
 # Run it with `npm run check` after `npm run tauri build`. It takes about half a
 # minute, and only touches windows and processes of the copy it starts. Like any
@@ -9,7 +10,11 @@
 param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\snipscrub-app.exe'),
     # How long to watch for connections.
-    [int]$Seconds = 20
+    [int]$Seconds = 20,
+    # Also does what would get in the way of somebody who works on this PC: copies
+    # pictures with a password on them, saves one in the Screenshots folder for a
+    # moment, and clicks on the notice with the mouse. `npm run check -- -All`
+    [switch]$All
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -33,6 +38,11 @@ public static class Native {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id, out Rect rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] static extern string SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid folder, uint flags, IntPtr token);
 
     // A process's visible windows, or all of them, as "handle|class|title".
     public static string[] Windows(uint process, bool hidden) {
@@ -55,6 +65,18 @@ public static class Native {
         icon.Size = (uint)Marshal.SizeOf(icon);
         Rect rect;
         return Shell_NotifyIconGetRect(ref icon, out rect) == 0;
+    }
+
+    // Windows only makes it for the first screenshot, unless somebody asks.
+    public static string ScreenshotsFolder() {
+        return SHGetKnownFolderPath(new Guid("b7bede81-df94-4682-a7d8-57a52620b86f"), 0x8000 /* create it */, IntPtr.Zero);
+    }
+
+    public static void Click(double x, double y) {
+        SetThreadDpiAwarenessContext(new IntPtr(-4)); // counts in the screen's own pixels
+        SetCursorPos((int)x, (int)y);
+        mouse_event(2 /* down */, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4 /* up */, 0, 0, 0, UIntPtr.Zero);
     }
 
     public static string[] MenuItems(IntPtr menuWindow) {
@@ -90,6 +112,7 @@ function Get-Windows([switch]$Hidden) {
     }
 }
 function Get-AppWindow { Get-Windows | Where-Object { $_.Title -eq 'SnipScrub' } }
+function Get-Notice { Get-Windows | Where-Object { $_.Title -eq 'SnipScrub notice' } }
 function Get-MenuWindow { Get-Windows | Where-Object { $_.Class -eq '#32768' } | Select-Object -First 1 }
 
 # What the taskbar sends the icon's own hidden window for a click. The class and
@@ -111,15 +134,98 @@ function Select-MenuItem($name) {
     Send-Key $menu $(if ($at -ge 0) { 0x0D } else { 0x1B })
     return $at -ge 0
 }
+# What the page in a window has that's called like this.
+function Find-Text($window, $pattern) {
+    $root = [Windows.Automation.AutomationElement]::FromHandle($window.Handle)
+    $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -match $pattern } | Select-Object -First 1
+}
 # The web view's processes name the program they belong to.
 function Get-WebViewProcesses {
     Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($webViewFolder) }
 }
 
+# A picture of a made-up password, and what the app makes of it.
+function New-Picture($password, $width = 640) {
+    $picture = New-Object Drawing.Bitmap $width, 160
+    $canvas = [Drawing.Graphics]::FromImage($picture)
+    $canvas.Clear('White')
+    $font = New-Object Drawing.Font 'Segoe UI', 16
+    $black = [Drawing.Brushes]::Black
+    $canvas.DrawString("The server is up again.`nPassword: $password", $font, $black, 20, 30)
+    $picture
+}
+# A picture as one short text, whatever its format.
+function Get-Pixels($picture) {
+    if (-not $picture) { return }
+    $format = [Drawing.Imaging.PixelFormat]::Format24bppRgb
+    $plain = New-Object Drawing.Bitmap $picture.Width, $picture.Height, $format
+    [Drawing.Graphics]::FromImage($plain).DrawImage($picture, 0, 0, $picture.Width, $picture.Height)
+    $stream = New-Object IO.MemoryStream
+    $plain.Save($stream, 'Bmp')
+    [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($stream.ToArray()))
+}
+function Get-Copied { Get-Pixels ([Windows.Forms.Clipboard]::GetImage()) }
+function Click-Notice($button) {
+    $place = (Find-Text (Get-Notice) "^$button$").Current.BoundingRectangle
+    [Native]::Click($place.X + $place.Width / 2, $place.Y + $place.Height / 2)
+}
+function Test-Copying {
+    $picture = New-Picture ('kettle' + '-4711-' + 'Zephyr')
+    $front = [Native]::GetForegroundWindow()
+
+    [Windows.Forms.Clipboard]::SetImage($picture)
+    $text = Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ '^SnipScrub hid 1 thing$' } } 20
+    Assert-That $text 'a notice says that a copied password was hidden'
+    $copied = Get-Copied
+    Assert-That ($copied -and $copied -ne (Get-Pixels $picture)) 'the clean picture is on the clipboard'
+    Assert-That ([Native]::GetForegroundWindow() -eq $front) 'the notice doesn''t take the focus'
+    Click-Notice 'Undo'
+    Assert-That (Wait-Until { (Get-Copied) -eq (Get-Pixels $picture) }) 'Undo brings the original back'
+    Assert-That (Wait-Until { -not (Get-Notice) }) 'and closes the notice'
+    Assert-That ([Native]::GetForegroundWindow() -eq $front) 'the focus is where it was'
+
+    [Windows.Forms.Clipboard]::SetImage($picture)
+    [void](Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ '^Review$' } } 20)
+    Click-Notice 'Review'
+    $window = Wait-Until { Get-AppWindow } 20
+    Assert-That (Wait-Until { Find-Text $window '^1 thing is hidden$' } 20) 'Review shows what was hidden'
+    Assert-That (Wait-Until { -not (Get-Notice) }) 'and closes the notice'
+    Assert-That ([Native]::GetForegroundWindow() -eq $window.Handle) 'the window is in front'
+
+    [Windows.Forms.Clipboard]::SetImage((New-Picture ('walrus' + '-0815-' + 'Quartz')))
+    Assert-That (-not (Wait-Until { Get-Notice } 5)) 'then a copied password brings no notice'
+    Assert-That (Find-Text $window '^1 thing is hidden$') 'as the window shows it'
+    [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+    [void](Wait-Until { -not (Get-AppWindow) })
+}
+function Test-Saving {
+    $file = Join-Path ([Native]::ScreenshotsFolder()) 'snipscrub-check.png'
+    # Of another size than the ones that were copied: otherwise it's one of those.
+    (New-Picture ('teapot' + '-1984-' + 'Marble') 700).Save($file)
+    try {
+        $title = '^1 private thing in a saved screenshot$'
+        $text = Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ $title } } 20
+        Assert-That $text 'a notice tells about a password in a saved screenshot'
+        Assert-That (-not (Find-Text (Get-Notice) '^Undo$')) 'and has nothing to undo'
+        Click-Notice 'Review'
+        $window = Wait-Until { Get-AppWindow } 20
+        Assert-That (Wait-Until { Find-Text $window '^Hide 1 thing\?$' } 20) 'Review shows it'
+        [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+        [void](Wait-Until { -not (Get-AppWindow) })
+    } finally {
+        Remove-Item $file
+    }
+}
+
 if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue) {
     'Quit SnipScrub first: only one copy runs at a time.'
     exit 1
+}
+if ($All) {
+    Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+    [void][Native]::ScreenshotsFolder()
 }
 $app = Start-Process -FilePath $Exe -PassThru
 $null = $app.Handle # keeps the exit code readable
@@ -133,12 +239,8 @@ try {
     Assert-That (Select-MenuItem 'Open SnipScrub') 'the menu has Open SnipScrub'
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That $window 'it opens the window'
-    $text = Wait-Until {
-        $root = [Windows.Automation.AutomationElement]::FromHandle($window.Handle)
-        $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
-            # It depends on what's on the clipboard.
-            Where-Object { $_.Current.Name -match '^Nothing |^Checking |^Couldn''t check |^Hide | hidden$' }
-    } 20
+    # It depends on what's on the clipboard.
+    $text = Wait-Until { Find-Text $window '^Nothing |^Checking |^Couldn''t check |^Hide | hidden$' } 20
     Assert-That $text 'the window shows its page'
 
     $connections = @{}
@@ -166,6 +268,11 @@ try {
     Assert-That $window 'and the first opens its window'
     [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
     Assert-That (Wait-Until { -not (Get-AppWindow) }) 'which closes'
+
+    if ($All) {
+        Test-Copying
+        Test-Saving
+    }
 
     Send-IconClick 0x0202
     Assert-That (Wait-Until { Get-AppWindow } 20) 'a left-click opens the window'

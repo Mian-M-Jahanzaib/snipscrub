@@ -16,6 +16,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pinned, as a newer one may come with new lints.
+  RUST: "1.101"
 
 defaults:
   run:
@@ -26,9 +28,6 @@ jobs:
     name: Windows
     runs-on: windows-latest
     timeout-minutes: 45
-    env:
-      # Pinned, as a newer one may come with new lints.
-      RUST: "1.101"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,8 +51,40 @@ jobs:
           npm test
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Fetch ONNX Runtime
+        run: bash .github/onnxruntime.sh
       - name: Test
-        run: cargo test --workspace --locked
+        env:
+          SNIPSCRUB_ONNXRUNTIME: ${{ github.workspace }}\target\release\onnxruntime.dll
+        run: cargo test --workspace --locked -- --include-ignored
+
+  # The finished app on the runner's desktop: its icon, its windows, and what becomes of
+  # screenshots that are copied or saved.
+  tray-app:
+    name: Tray app
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Fetch ONNX Runtime
+        run: bash .github/onnxruntime.sh
+      - name: Build
+        working-directory: app
+        run: |
+          npm ci --ignore-scripts
+          npm run tauri build
+      - name: Check
+        working-directory: app
+        run: npm run check -- -All
 
   oldest-rust:
     name: Oldest Rust

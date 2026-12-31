@@ -44,7 +44,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src/geometry.ts` | works out what's where in a picture; `test/` checks it |
 | `src/api.ts` | calls the commands in `review.rs`, `settings.rs` and `notice.rs` |
 | `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`) |
-| `scripts/check-app.ps1` | drives the built app through its icon and menu, and watches for network connections (`npm run check`) |
+| `scripts/check-app.ps1` | drives the built app through its icon, its menu and the notice, and watches for network connections (`npm run check`) |
 
 What happens in the app:
 
@@ -87,4 +87,6 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 
 ## Check
 
-`npm test` and `cargo test -p snipscrub-app` pass; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, starting the app again opens it again, and Quit ends it. The check needs a desktop with a taskbar, so it can't run in CI.
+`npm test` and `cargo test -p snipscrub-app` pass; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, starting the app again opens it again, and Quit ends it.
+
+`npm run check -- -All` also copies pictures with a password on them, saves one in the Screenshots folder for a moment, and clicks on the notice. That replaces what's on the clipboard and moves the mouse, so it's mostly for GitHub, which runs it on every push.
