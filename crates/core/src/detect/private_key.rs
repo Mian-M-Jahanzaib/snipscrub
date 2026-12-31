@@ -96,7 +96,10 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
                 break;
             };
             let lined_up = if rows.is_empty() {
-                rect.x >= begin.left - ALIGN * height && rect.x < begin.word
+                // The box for `BEGIN` may take in the dashes, where a font
+                // draws them as one long line.
+                let slack = ALIGN * height;
+                rect.x >= begin.left - slack && rect.x <= begin.word + slack
             } else {
                 // On the left with the lines above, or on the right for a
                 // line the OCR read only the end of.
@@ -344,6 +347,15 @@ mod tests {
                 (4, "Wg==".to_string())
             ]]
         );
+    }
+
+    #[test]
+    fn dashes_drawn_as_one_line_are_part_of_begin() {
+        let (begin, a, b) = (marker_line("BEGIN"), key("MIIE", 60), key("", 64));
+        let mut lines = page(&[vec![begin.as_str()], vec![a.as_str()], vec![b.as_str()]]);
+        // Read without its dashes, in the box they're in.
+        lines[0].words[0].text = "BEGIN RSA PRIVATE KEY".to_string();
+        assert_eq!(found(&lines), vec![vec![(1, a.clone()), (2, b.clone())]]);
     }
 
     #[test]

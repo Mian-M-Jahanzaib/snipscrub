@@ -19,9 +19,12 @@ Do NOT load: the images themselves into the repo, or reports and drawings into c
 3. It reads every image with both passes, looks for each labeled sensitive text in what was read, and scores it twice: against the first pass alone and against both passes. Look-alikes (labels starting `decoy_`, such as version numbers, UUIDs and masked keys) are left out: they test the rules, not reading. So is text cut off by an edge (`"cut": true` in the labels), which can't be read whole. It saves what it read for the next step.
 4. Run `cargo run --release -p snipscrub-eval -- detect --data <folder>`, with the same `--out`, `--scale` and `--no-model` as the `ocr` run. It runs the rules on the saved readings, which takes seconds, and scores them: how much of each labeled value the boxes cover, and whether each mark lies on labeled text, on a look-alike, or elsewhere. Values no rule is meant to find (names, companies, projects) are given to it as each image's own word list, scored apart. `--show <image id>` prints instead what the rules read and marked in one image, and what's labeled there.
 
+To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `cargo run --release -p snipscrub-eval -- areas --data <folder>` first. It needs no OCR and takes seconds: it tells which labeled values the second pass would still notice if the OCR had skipped them.
+
 | File | What it does |
 |---|---|
 | `src/main.rs` | command line, loading the labels |
+| `src/areas.rs` | `areas`: looks for text in the plain images, and prints what it wouldn't notice |
 | `src/ocr.rs` | runs the read step and writes the report |
 | `src/saved.rs` | the readings `ocr` saves and `detect` loads |
 | `src/detect.rs` | runs the detect step on saved readings and writes the report |

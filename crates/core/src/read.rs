@@ -36,6 +36,9 @@ const MIN_FLAG_ASPECT: f32 = 2.5;
 /// The line model's reading of a skipped area is used when the model is at
 /// least this sure of it; otherwise Windows OCR tries the area again.
 pub(crate) const AREA_CONFIDENCE: f32 = 0.6;
+/// ...and gives at least this many characters for each stretch of the area
+/// as wide as it's tall. Real text has 0.65 or more.
+const MIN_CHARS: f32 = 0.6;
 /// Part of a first-pass line is replaced by the model's reading of it only
 /// when the model is at least this sure...
 const CODE_LINE_CONFIDENCE: f32 = 0.8;
@@ -50,6 +53,12 @@ const KEY_LIKE_LETTERS: usize = 4;
 /// leaving gaps of up to about 0.45 line heights where the image has no
 /// space; a real space in a code font leaves 0.5 or more.
 const GLUED_GAP: f32 = 0.5;
+/// How far below a line's letters an underscore may sit, in line heights.
+const UNDERSCORE_DROP: f32 = 0.2;
+/// A line's words are at least this tall, in pixels, unless they're dashes.
+const MIN_LINE_HEIGHT: f32 = 8.0;
+/// `ab.co`: anything shorter in front of the ending isn't an email address.
+const MIN_HOST_LENGTH: usize = 5;
 
 /// How a cropped area is prepared before it's read again.
 #[derive(Clone, Copy)]
@@ -144,7 +153,7 @@ impl Reader {
         let mut lines = first;
         if let Some(model) = &self.model {
             for line in &mut lines {
-                if let Some(better) = read_code_runs(model, image, line)? {
+                if let Some(better) = read_code_runs(model, image, line, &known)? {
                     known.extend(better.words.iter().map(|w| w.rect));
                     *line = better;
                 }
@@ -157,6 +166,7 @@ impl Reader {
 
         let mut found = Vec::new();
         let mut read_by_model = Vec::new();
+        let mut unread = Vec::new();
         for area in &reread {
             let mut new = match &self.model {
                 Some(model) => read_area(model, image, area, &mut known)?,
@@ -168,17 +178,23 @@ impl Reader {
                 // The model's word boxes are estimates: count its whole area as read.
                 read_by_model.push(*area);
             }
+            if new.is_empty() {
+                unread.push(*area);
+            }
             found.extend(new);
         }
         ink.erase_words(&rects(&found));
         ink.erase_words(&read_by_model);
 
-        let still_unread = ink.text_areas();
         let mut found_late = Vec::new();
-        for area in &still_unread {
-            let mut new = self.reread(image, area, Prepare::LightText, &mut known)?;
+        let mut still_unread = Vec::new();
+        for area in with_missing(ink.text_areas(), unread) {
+            let mut new = self.reread(image, &area, Prepare::LightText, &mut known)?;
             if new.is_empty() {
-                new = self.reread(image, area, Prepare::DarkText, &mut known)?;
+                new = self.reread(image, &area, Prepare::DarkText, &mut known)?;
+            }
+            if new.is_empty() {
+                still_unread.push(area);
             }
             found_late.extend(new);
         }
@@ -186,14 +202,8 @@ impl Reader {
 
         lines.extend(found);
         lines.extend(found_late);
-        let unreadable = if still_unread.is_empty() {
-            Vec::new()
-        } else {
-            ink.text_areas()
-                .into_iter()
-                .filter(|a| a.width >= MIN_FLAG_ASPECT * a.height)
-                .collect()
-        };
+        let mut unreadable = with_missing(ink.text_areas(), still_unread);
+        unreadable.retain(|a| a.width >= MIN_FLAG_ASPECT * a.height);
         Ok(Reading {
             lines,
             reread,
@@ -297,14 +307,18 @@ fn read_code_runs(
     model: &LineModel,
     image: &RgbaImage,
     line: &Line,
+    known: &[Rect],
 ) -> Result<Option<Line>, ReadError> {
-    let runs = runs(image, &line.words);
+    let runs = runs(image, &line.words, known);
     let mut words = Vec::with_capacity(line.words.len());
     let mut changed = false;
     for (i, run) in runs.iter().enumerate() {
         let old = &line.words[run.words.clone()];
         let joined: Vec<char> = old.iter().flat_map(|w| w.text.chars()).collect();
-        let worth = run.skipped || old.iter().any(|w| worth_rereading(&w.text)) || glued(&joined);
+        let worth = run.skipped
+            || old.iter().any(|w| worth_rereading(&w.text))
+            || glued(&joined)
+            || ends_like_a_host(&joined);
         let new = if worth {
             // The crop may reach halfway to the runs beside it.
             let left = match i {
@@ -315,7 +329,7 @@ fn read_code_runs(
                 Some(next) => midpoint(&old[old.len() - 1], &line.words[next.words.start]),
                 None => image.width() as f32,
             };
-            read_run(model, image, old, left, right)?
+            read_run(model, image, old, &run.text, left, right)?
         } else {
             None
         };
@@ -339,13 +353,11 @@ fn read_run(
     model: &LineModel,
     image: &RgbaImage,
     old: &[Word],
+    text: &Rect,
     left: f32,
     right: f32,
 ) -> Result<Option<Vec<Word>>, ReadError> {
-    let Some(bounds) = bounds(old.iter().map(|w| w.rect)) else {
-        return Ok(None);
-    };
-    let Some(read) = model.read_box(image, &bounds, left, right)? else {
+    let Some(read) = model.read_box(image, text, left, right)? else {
         return Ok(None);
     };
     let before: usize = old.iter().map(|w| visible_chars(&w.text)).sum();
@@ -358,50 +370,124 @@ fn read_run(
 #[derive(Debug, PartialEq)]
 struct Run {
     words: Range<usize>,
-    /// Whether text Windows OCR skipped lies between two of the words.
+    /// Whether text Windows OCR skipped lies between two of the words, or
+    /// right beside them.
     skipped: bool,
+    /// The box around the words and the skipped text.
+    text: Rect,
 }
 
 /// Splits a line's words, in reading order, into runs Windows OCR read with
 /// no real space between them: the gap between neighbors is under
 /// `GLUED_GAP` line heights, or holds ink no word covers (text Windows OCR
-/// skipped, as it does in the middle of glued code). Any ink counts, even a
-/// lone `@` too small for the ink finder (`crate::ink`) to call text; a
-/// spreadsheet's grid joins its cells too, which measured no worse.
-fn runs(image: &RgbaImage, words: &[Word]) -> Vec<Run> {
-    let Some(band) = bounds(words.iter().map(|w| w.rect)) else {
+/// skipped, as it does in the middle of glued code). Text it skipped right
+/// before the line's first word or after its last is part of their run too.
+/// Any ink counts, even a lone `@` too small for the ink finder
+/// (`crate::ink`) to call text; a spreadsheet's grid joins its cells too,
+/// which measured no worse.
+fn runs(image: &RgbaImage, words: &[Word], known: &[Rect]) -> Vec<Run> {
+    let Some(line) = bounds(words.iter().map(|w| w.rect)) else {
         return Vec::new();
     };
     let height = words.iter().map(|w| w.rect.height).fold(0.0, f32::max);
-    let mut runs = Vec::new();
-    let mut run = Run {
-        words: 0..1,
-        skipped: false,
+    // An underscore sits just below the letters.
+    let band = Rect {
+        height: line.height + (UNDERSCORE_DROP * height).max(2.0),
+        ..line
     };
+    let gap = GLUED_GAP * height;
+    let mut runs = Vec::new();
+    let mut run = Run::new(0, &words[0].rect);
     for i in 1..words.len() {
         let (a, b) = (&words[i - 1].rect, &words[i].rect);
-        let gap = b.x - a.right();
-        if gap >= GLUED_GAP * height {
+        if b.x - a.right() >= gap {
             // A pixel in from each word, so their own edges don't count.
             let between = Rect {
                 x: a.right() + 1.0,
-                width: gap - 2.0,
+                width: b.x - a.right() - 2.0,
                 ..band
             };
             if ink_box(image, &between).is_some() {
                 run.skipped = true;
             } else {
                 runs.push(run);
-                run = Run {
-                    words: i..i,
-                    skipped: false,
-                };
+                run = Run::new(i, b);
             }
         }
         run.words.end = i + 1;
+        run.text = run.text.union(b);
     }
     runs.push(run);
+
+    let last = runs.len() - 1;
+    for (i, end, step) in [(0, line.x, -1.0), (last, line.right(), 1.0)] {
+        // Anything narrower is the edge of a letter, or a line beside it.
+        if let Some(text) =
+            text_beside(image, &band, end, step * gap, known).filter(|text| text.width >= gap / 2.0)
+        {
+            runs[i].skipped = true;
+            runs[i].text = runs[i].text.union(&text);
+        }
+    }
+    for run in runs.iter_mut().filter(|run| run.skipped) {
+        // The words around skipped text may be mere dashes.
+        run.text = run.text.union(&Rect {
+            y: line.y,
+            height: line.height,
+            ..run.text
+        });
+        if run.text.height < MIN_LINE_HEIGHT {
+            let room = Rect {
+                y: run.text.y - MIN_LINE_HEIGHT,
+                height: run.text.height + 2.0 * MIN_LINE_HEIGHT,
+                ..run.text
+            };
+            run.text = ink_box(image, &room).unwrap_or(run.text);
+        }
+    }
     runs
+}
+
+impl Run {
+    fn new(word: usize, rect: &Rect) -> Self {
+        Self {
+            words: word..word + 1,
+            skipped: false,
+            text: *rect,
+        }
+    }
+}
+
+/// The ink in `band` that follows on from `end`, with gaps smaller than
+/// `reach` in it: to the right, or to the left if `reach` is negative. Stops
+/// at a `known` word.
+fn text_beside(
+    image: &RgbaImage,
+    band: &Rect,
+    end: f32,
+    reach: f32,
+    known: &[Rect],
+) -> Option<Rect> {
+    let mut text: Option<Rect> = None;
+    let mut edge = end;
+    loop {
+        // A pixel away, so the edge of the last letter doesn't count.
+        let from = edge + reach.signum();
+        let next = Rect {
+            x: from.min(from + reach),
+            width: reach.abs(),
+            ..*band
+        };
+        let on_image = next.x >= 0.0 && next.right() <= image.width() as f32;
+        if !on_image || known.iter().any(|k| k.overlap_area(&next) > 0.0) {
+            return text;
+        }
+        let Some(ink) = ink_box(image, &next) else {
+            return text;
+        };
+        edge = if reach > 0.0 { ink.right() } else { ink.x };
+        text = Some(text.map_or(ink, |text| text.union(&ink)));
+    }
 }
 
 /// The x halfway across the gap between two words.
@@ -410,7 +496,8 @@ fn midpoint(a: &Word, b: &Word) -> f32 {
 }
 
 /// The line model's reading of a skipped `area`, as lines of words that
-/// aren't in `known` (which they're added to). Empty if the model isn't sure.
+/// aren't in `known` (which they're added to). Empty if the model isn't sure,
+/// or read too little to have read all of it.
 fn read_area(
     model: &LineModel,
     image: &RgbaImage,
@@ -420,7 +507,7 @@ fn read_area(
     let Some(read) = model.read_area(image, area)? else {
         return Ok(Vec::new());
     };
-    if read.confidence < AREA_CONFIDENCE {
+    if read.confidence < AREA_CONFIDENCE || !fills(&read.text(), area) {
         return Ok(Vec::new());
     }
     let words: Vec<Word> = read
@@ -437,6 +524,13 @@ fn read_area(
             pass: Pass::Model,
         }]
     })
+}
+
+/// Whether `text` is long enough to be all of the text in `area`. When a
+/// picture or a second line is part of the area, the model may read just the
+/// initials on an avatar and be sure of them.
+fn fills(text: &str, area: &Rect) -> bool {
+    text.chars().count() as f32 * area.height >= MIN_CHARS * area.width
 }
 
 /// Whether a word of a first-pass line is worth reading again with the line
@@ -470,6 +564,20 @@ fn glued(word: &[char]) -> bool {
     })
 }
 
+/// Whether a run ends like an internet address (`example.com`). It may be an
+/// email address: in code fonts Windows OCR reads some `@` as `a`.
+fn ends_like_a_host(run: &[char]) -> bool {
+    const ENDINGS: [&str; 12] = [
+        "com", "org", "net", "io", "dev", "co", "edu", "gov", "me", "app", "ai", "uk",
+    ];
+    let run: String = run.iter().collect();
+    let run = run.trim_end_matches(|c: char| !c.is_alphanumeric());
+    run.rsplit_once('.').is_some_and(|(name, ending)| {
+        let ending = ending.to_lowercase();
+        visible_chars(name) >= MIN_HOST_LENGTH && ENDINGS.contains(&ending.as_str())
+    })
+}
+
 /// Characters in `text` that aren't spaces.
 fn visible_chars(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
@@ -477,15 +585,18 @@ fn visible_chars(text: &str) -> usize {
 
 /// The smallest rectangle around all of `rects`, or `None` if there are none.
 fn bounds(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
-    rects.reduce(|a, b| {
-        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-        Rect {
-            x,
-            y,
-            width: a.right().max(b.right()) - x,
-            height: a.bottom().max(b.bottom()) - y,
+    rects.reduce(|a, b| a.union(&b))
+}
+
+/// `areas`, plus those of `unread` that aren't among them any more: erasing
+/// the lines read around one can leave too little of its ink to find it by.
+fn with_missing(mut areas: Vec<Rect>, unread: Vec<Rect>) -> Vec<Rect> {
+    for area in unread {
+        if !is_known(&area, &areas) {
+            areas.push(area);
         }
-    })
+    }
+    areas
 }
 
 /// Every word box in `lines`.
@@ -616,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn initials_are_not_all_of_a_chat_line() {
+        let line = rect(328.0, 692.0, 559.0, 21.0);
+        assert!(!fills("DN", &line));
+        assert!(fills("card for the conference booking: 4111", &line));
+        // An avatar on its own, and a small, wide-set word.
+        assert!(fills("SV", &rect(10.0, 10.0, 55.0, 18.0)));
+        assert!(fills("main", &rect(10.0, 10.0, 39.0, 7.0)));
+    }
+
+    #[test]
     fn a_word_read_again_is_known() {
         let key = rect(100.0, 10.0, 40.0, 14.0);
         // The colon of "key:" read again at the edge of a crop.
@@ -676,18 +797,96 @@ mod tests {
             word("value", 70.0, 20.0), // 20 px of background: a real space
             word("rest", 120.0, 20.0), // 30 px, with skipped text in it
         ];
-        let run = |words, skipped| Run { words, skipped };
-        assert_eq!(
-            runs(&image, &words),
-            vec![run(0..2, false), run(2..4, true)]
-        );
+        assert_eq!(split(&image, &words), [(0..2, false), (2..4, true)]);
         let blank = RgbaImage::from_pixel(160, 30, Rgba([255, 255, 255, 255]));
         assert_eq!(
-            runs(&blank, &words),
-            vec![run(0..2, false), run(2..3, false), run(3..4, false)]
+            split(&blank, &words),
+            [(0..2, false), (2..3, false), (3..4, false)]
         );
-        assert_eq!(runs(&image, &words[..1]), vec![run(0..1, false)]);
-        assert!(runs(&image, &[]).is_empty());
+        assert_eq!(split(&image, &words[..1]), [(0..1, false)]);
+        assert!(split(&image, &[]).is_empty());
+    }
+
+    /// The runs' words, and whether text was skipped in them.
+    fn split(image: &RgbaImage, words: &[Word]) -> Vec<(Range<usize>, bool)> {
+        runs(image, words, &[])
+            .into_iter()
+            .map(|run| (run.words, run.skipped))
+            .collect()
+    }
+
+    fn with_ink(boxes: &[Rect]) -> RgbaImage {
+        let mut image = RgbaImage::from_pixel(200, 40, Rgba([255, 255, 255, 255]));
+        for ink in boxes {
+            let (x0, y0, x1, y1) = ink.pixel_bounds(200, 40);
+            for x in x0..x1 {
+                for y in y0..y1 {
+                    image.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+                }
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn an_underscore_below_the_line_joins_its_words() {
+        // "mateo" and "hughes" around an underscore that Windows OCR skipped.
+        let image = with_ink(&[rect(61.0, 21.0, 9.0, 1.0)]);
+        let words = [word("mateo", 20.0, 40.0), word("hughes", 71.0, 50.0)];
+        assert_eq!(split(&image, &words), [(0..2, true)]);
+    }
+
+    #[test]
+    fn text_right_after_a_line_is_part_of_it() {
+        // "org" after "kepler.example.", in three letters 3 px apart.
+        let letters = [0.0, 8.0, 16.0].map(|x| rect(104.0 + x, 12.0, 5.0, 8.0));
+        let image = with_ink(&letters);
+        let words = [word("kepler.example.", 20.0, 80.0)];
+        let found = runs(&image, &words, &[]);
+        assert!(found[0].skipped);
+        assert_eq!((found[0].text.x, found[0].text.right()), (20.0, 125.0));
+
+        // Not when it's a word of its own, or just the line of a border.
+        let known = rect(104.0, 12.0, 21.0, 8.0);
+        assert!(!runs(&image, &words, &[known])[0].skipped);
+        let border = with_ink(&[rect(103.0, 0.0, 1.0, 40.0)]);
+        assert!(!runs(&border, &words, &[])[0].skipped);
+    }
+
+    #[test]
+    fn text_between_dashes_is_read_at_its_own_height() {
+        let strokes: Vec<Rect> = (0..15)
+            .map(|i| rect(60.0 + 4.0 * i as f32, 8.0, 1.0, 14.0))
+            .collect();
+        let image = with_ink(&strokes);
+        let dash = |x| Word {
+            text: "-".to_string(),
+            rect: rect(x, 15.0, 5.0, 1.0),
+        };
+        let found = runs(&image, &[dash(50.0), dash(125.0)], &[]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].skipped);
+        assert_eq!((found[0].text.y, found[0].text.height), (8.0, 14.0));
+    }
+
+    #[test]
+    fn a_run_that_ends_like_a_host_may_be_an_email_address() {
+        let ends = |run: &str| ends_like_a_host(&run.chars().collect::<Vec<_>>());
+        assert!(ends("meiaexample.com"));
+        assert!(ends("=samuelaexample.org,"));
+        for other in ["server.ts", "a.io", "example", "v2.10", "Done."] {
+            assert!(!ends(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_unread_area_stays_when_its_ink_is_gone() {
+        let (a, b) = (rect(10.0, 10.0, 80.0, 12.0), rect(10.0, 30.0, 80.0, 12.0));
+        let found_again = rect(12.0, 10.0, 70.0, 10.0);
+        assert_eq!(
+            with_missing(vec![found_again], vec![a, b]),
+            [found_again, b]
+        );
     }
 
     #[test]

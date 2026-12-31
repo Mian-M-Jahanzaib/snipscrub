@@ -8,6 +8,7 @@
 // The checks run the Windows OCR engine; elsewhere only the stubs build.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod areas;
 mod detect;
 mod draw;
 mod fake;
@@ -71,6 +72,13 @@ enum Command {
         /// Instead of scoring, print what the rules read and marked in this image, by id
         #[arg(long)]
         show: Option<String>,
+    },
+    /// Check without any OCR, in seconds, whether the second pass would notice each labeled value if
+    /// the OCR had skipped it
+    Areas {
+        /// Folder with a *.jsonl label file and an images/ folder
+        #[arg(long)]
+        data: PathBuf,
     },
     /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
     Generate {
@@ -165,6 +173,7 @@ fn main() -> Result<()> {
             no_model,
             show,
         } => detect::run(&data, &out, scale, !no_model, show.as_deref()),
+        Command::Areas { data } => areas::run(&data),
         Command::Generate {
             out,
             count,

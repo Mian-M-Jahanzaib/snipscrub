@@ -8,6 +8,9 @@ use super::number::{self, Group};
 use super::{Match, SOFT, Text};
 
 const RULE: &str = "ip-address";
+/// An address may start with a number read as letters if at least this many
+/// of its digits were read as digits.
+const SURE_DIGITS: usize = 6;
 /// Words right before a version number...
 const VERSION_WORDS: &[&str] = &[
     "version", "ver", "v", "release", "build", "pack", "update", "firmware", "driver",
@@ -39,7 +42,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
 
 /// Where an IPv4 address starting at `at` ends, if one does.
 fn v4(c: &[char], at: usize) -> Option<usize> {
-    let mut groups = vec![octet(c, at)?];
+    let mut groups = vec![octet(c, at).or_else(|| ten(c, at))?];
     while groups.len() < 4 {
         let end = last(&groups).chars.end;
         groups.push(octet(c, after_dot(c, end)?)?);
@@ -51,7 +54,8 @@ fn v4(c: &[char], at: usize) -> Option<usize> {
     let end = last(&groups).chars.end;
     let sure: usize = groups.iter().map(|g| g.sure).sum();
     let digits: usize = groups.iter().map(|g| g.digits.len()).sum();
-    if groups[0].sure == 0 || 2 * sure < digits || number::goes_on(c, end, &['.']) {
+    let first_sure = groups[0].sure > 0 || sure >= SURE_DIGITS;
+    if !first_sure || 2 * sure < digits || number::goes_on(c, end, &['.']) {
         return None;
     }
     // The dots, or what was read for them. Spaces around them could be from
@@ -105,6 +109,16 @@ fn octet(c: &[char], at: usize) -> Option<Group> {
         octet.cut = rest.cut;
     }
     Some(octet)
+}
+
+/// 10 read as two letters, as in `HOST-IO.2.54.192`.
+fn ten(c: &[char], at: usize) -> Option<Group> {
+    matches!(c.get(at..at + 2), Some(['I' | 'l', 'O' | 'o'])).then(|| Group {
+        chars: at..at + 2,
+        digits: vec![1, 0],
+        sure: 0,
+        cut: false,
+    })
 }
 
 fn last(groups: &[Group]) -> &Group {
@@ -310,6 +324,10 @@ mod tests {
         ] {
             assert_eq!(addresses(words), vec![read], "{words:?}");
         }
+        // The first number as letters, and the `=` as a dash.
+        let line = glued(&["DB-HOST-IO", ".", "2", ".54.192"]);
+        assert_eq!(addresses_in(&line), vec!["IO.2.54.192"]);
+        assert_eq!(addresses(&["socket.io.4.7.2"]), Vec::<String>::new());
         // Windows OCR splits at the dots.
         let line = glued(&["IP=192", ".", "0.2", ".", "208"]);
         assert_eq!(addresses_in(&line), vec!["192.0.2.208"]);

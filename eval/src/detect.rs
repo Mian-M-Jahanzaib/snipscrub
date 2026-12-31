@@ -35,7 +35,7 @@ const RULED: &[&str] = &[
 /// share of its width...
 const FOUND: f32 = 0.5;
 /// ...and as covered from this share up.
-const COVERED: f32 = 0.9;
+pub const COVERED: f32 = 0.9;
 /// A mark lies on a value when this share of the smaller of the two (one
 /// of the mark's boxes, or the value's) is where they overlap.
 const ON: f32 = 0.25;
@@ -43,7 +43,7 @@ const ON: f32 = 0.25;
 /// (about two characters) are listed.
 const PAST: f32 = 1.0;
 /// Rows each list in the report shows at most.
-const LIST: usize = 80;
+pub const LIST: usize = 80;
 
 #[derive(Default)]
 struct LabelScore {
@@ -430,7 +430,7 @@ fn row(score: &LabelScore) -> String {
     )
 }
 
-fn percent(part: usize, whole: usize) -> String {
+pub fn percent(part: usize, whole: usize) -> String {
     if whole == 0 {
         "-".to_string()
     } else {
@@ -439,7 +439,7 @@ fn percent(part: usize, whole: usize) -> String {
 }
 
 /// Share of `area`'s width that the `rects` on its row cover.
-fn coverage(area: &Rect, rects: &[Rect]) -> f32 {
+pub fn coverage(area: &Rect, rects: &[Rect]) -> f32 {
     if area.width <= 0.0 {
         return 0.0;
     }
@@ -479,7 +479,7 @@ fn read_at(reading: &Reading, area: &Rect) -> String {
 }
 
 /// Text for a table cell: in backticks, with no `|` or line break to end it.
-fn cell(text: &str) -> String {
+pub fn cell(text: &str) -> String {
     let text = text
         .replace('|', "\\|")
         .replace('`', "'")

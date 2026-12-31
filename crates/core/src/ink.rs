@@ -3,10 +3,12 @@
 //! The OCR engine sometimes skips a word while reading the words around it
 //! (docs/decisions/0008). Text is made of sharp changes in brightness, so
 //! this module marks those changes ("ink"), erases the ink inside the words
-//! the engine returned, and groups what's left into text-shaped areas.
-//! Long straight edges (separators, underlines, the outline of a button or
-//! a highlighted row) are dropped first, so they can't join text to its
-//! surroundings.
+//! the engine returned, and groups what's left into text-shaped areas, one
+//! per line of text. Long straight edges (separators, underlines, the
+//! outline of a button or a highlighted row) are dropped first, so they
+//! can't join text to its surroundings. Lines set close together touch
+//! where a `g` reaches down to an `h`, so only the rows that letters have
+//! their bodies in are grouped.
 
 use image::{Rgba, RgbaImage};
 
@@ -14,7 +16,7 @@ use crate::Rect;
 
 /// Brightness difference between neighboring pixels that counts as ink.
 /// Light gray borders on white (a difference of about 30) stay below it.
-const EDGE: i16 = 40;
+const EDGE: u8 = 40;
 /// Vertical edges longer than this are lines (a separator, the side of a
 /// panel), not part of a letter, and are dropped.
 const MAX_STROKE: usize = 100;
@@ -22,31 +24,50 @@ const MAX_STROKE: usize = 100;
 /// button, and are dropped. The longest letter, an em dash, is about as wide
 /// as text is tall.
 const MAX_RULE: usize = 48;
-/// Ink is grouped in square cells this many pixels wide.
+/// A pixel row's vertical strokes are counted per this many columns...
 const CELL: usize = 4;
-/// Ink pixels a cell needs to count as inky.
-const MIN_INK_PER_CELL: u16 = 2;
-/// Gaps of up to this many cells along a row are bridged, joining letters
+/// ...and summed over this many of those on either side.
+const NEAR_CELLS: usize = 6;
+/// Rows this close, up or down, are compared: about as far as an ascender or
+/// descender reaches.
+const NEAR_ROWS: usize = 10;
+/// A row with less than one this-many-th of the strokes of the strongest row
+/// near it holds only ascenders and descenders, not the bodies of letters.
+const WEAK: u8 = 4;
+/// Gaps of up to this many pixels along a row are bridged, joining letters
 /// and words into runs.
-const BRIDGE: usize = 3;
+const BRIDGE: usize = 14;
 /// How far a word's ink may spill past its box, as a share of its height.
 const WORD_MARGIN: f32 = 0.25;
-/// Size limits of a text-shaped area, in pixels. Taller areas are pictures.
-const MIN_HEIGHT: f32 = 6.0;
-const MAX_HEIGHT: f32 = 200.0;
-const MIN_WIDTH: f32 = 10.0;
+/// Pieces of a line are joined over gaps of up to this share of its height:
+/// a space, in large text that `BRIDGE` is too short for.
+const JOIN: f32 = 1.1;
+/// How far ascenders and descenders may reach past the bodies of a line's
+/// letters, as a share of the bodies' height.
+const TAILS: f32 = 0.6;
+/// Limits on the bodies of a line's letters, in pixels. Anything taller is a
+/// picture.
+const MIN_HEIGHT: usize = 5;
+const MAX_HEIGHT: usize = 200;
+const MIN_WIDTH: usize = 10;
 /// Text runs are wider than tall. Squarer areas are mostly icons and avatars.
 const MIN_ASPECT: f32 = 1.5;
-/// Share of an area's cells that must be inky.
-const MIN_DENSITY: f32 = 0.35;
+/// Share of an area that its runs must fill. A line of text fills most of it,
+/// but only a third or so when a word in it has a box drawn around it.
+const MIN_FILL: f32 = 0.25;
 /// Share of an area's pixel columns that must cross the side of a vertical
 /// stroke. Letters are full of them; lines and box edges have almost none.
 const MIN_STROKE_COLUMNS: f32 = 0.25;
-/// Pixel rows that must cross the side of a vertical stroke, at least this
-/// many and this share of the area's height. Letters have strokes almost
-/// top to bottom; dotted lines and "..." don't.
-const MIN_STROKE_ROWS: usize = 4;
-const MIN_STROKE_ROW_SHARE: f32 = 0.6;
+/// Share of an area's pixel rows that must cross the side of a vertical
+/// stroke. Letters have strokes almost top to bottom.
+const MIN_STROKE_ROWS: f32 = 0.6;
+
+/// Share of an area's pixels that must be about as bright as one another:
+/// the background text is on. Leaves and grass in a photo have edges like
+/// letters do, but nothing flat behind them.
+const MIN_FLAT: f32 = 0.28;
+/// How far, up or down, brightness may be off and still count as the same.
+const SAME_LUMA: usize = 8;
 
 /// A pixel is ink when its brightness differs from the area's most common
 /// brightness (the background) by more than this.
@@ -56,6 +77,8 @@ const INK_CONTRAST: u8 = 40;
 const ACROSS: u8 = 1;
 /// The pixel differs from the one below it: the top or bottom of a stroke.
 const DOWN: u8 = 2;
+/// The pixel is ink in a row that letters have their bodies in.
+const BODY: u8 = 4;
 
 /// A pixel's brightness, 0 (black) to 255 (white).
 pub(crate) fn luma(p: &Rgba<u8>) -> u8 {
@@ -100,28 +123,35 @@ pub(crate) fn ink_box(image: &RgbaImage, area: &Rect) -> Option<Rect> {
 pub struct InkMap {
     width: usize,
     height: usize,
+    luma: Vec<u8>,
     ink: Vec<u8>,
 }
 
 impl InkMap {
     pub fn new(image: &RgbaImage) -> Self {
         let (width, height) = (image.width() as usize, image.height() as usize);
-        let luma: Vec<i16> = image.pixels().map(|p| luma(p) as i16).collect();
+        let luma: Vec<u8> = image.pixels().map(luma).collect();
         let mut ink = vec![0u8; width * height];
         for y in 0..height {
             for x in 0..width {
                 let i = y * width + x;
-                if x + 1 < width && (luma[i] - luma[i + 1]).abs() >= EDGE {
+                if x + 1 < width && luma[i].abs_diff(luma[i + 1]) >= EDGE {
                     ink[i] |= ACROSS;
                 }
-                if y + 1 < height && (luma[i] - luma[i + width]).abs() >= EDGE {
+                if y + 1 < height && luma[i].abs_diff(luma[i + width]) >= EDGE {
                     ink[i] |= DOWN;
                 }
             }
         }
         drop_long_vertical_edges(&mut ink, width, height);
         drop_long_horizontal_edges(&mut ink, width);
-        Self { width, height, ink }
+        mark_bodies(&mut ink, width);
+        Self {
+            width,
+            height,
+            luma,
+            ink,
+        }
     }
 
     /// Erases the ink inside each word box, grown a little because ink
@@ -136,47 +166,93 @@ impl InkMap {
         }
     }
 
-    /// Areas of the remaining ink that look like text.
+    /// Areas of the remaining ink that look like lines of text.
     pub fn text_areas(&self) -> Vec<Rect> {
-        let cols = self.width.div_ceil(CELL);
-        let rows = self.height.div_ceil(CELL);
-        let mut counts = vec![0u16; cols * rows];
-        for y in 0..self.height {
-            let row = &self.ink[y * self.width..(y + 1) * self.width];
-            for (x, _) in row.iter().enumerate().filter(|(_, bits)| **bits != 0) {
-                counts[(y / CELL) * cols + x / CELL] += 1;
-            }
-        }
-        let inky: Vec<bool> = counts.iter().map(|&c| c >= MIN_INK_PER_CELL).collect();
-        let joined = bridge_rows(&inky, cols, rows);
-
-        let mut seen = vec![false; cols * rows];
-        let mut areas = Vec::new();
-        for start in 0..cols * rows {
-            if !joined[start] || seen[start] {
-                continue;
-            }
-            let blob = flood(&joined, &inky, &mut seen, cols, rows, start);
-            let rect = self.cell_rect(&blob);
-            let density = blob.inky_cells as f32 / blob.cell_count() as f32;
-            let text_shaped = (MIN_HEIGHT..=MAX_HEIGHT).contains(&rect.height)
-                && rect.width >= MIN_WIDTH
-                && rect.width >= MIN_ASPECT * rect.height
-                && density >= MIN_DENSITY;
-            if text_shaped && self.has_strokes(&rect) {
-                areas.push(rect);
-            }
-        }
-        areas
+        let pieces = self
+            .blobs()
+            .into_iter()
+            .filter(|blob| self.is_lettering(blob))
+            .map(|blob| Piece {
+                area: self.with_tails(&blob),
+                is_line: blob.is_line(),
+            })
+            .collect();
+        join_pieces(pieces)
+            .into_iter()
+            .filter(|piece| piece.is_line)
+            .map(|piece| piece.area)
+            .collect()
     }
 
-    /// Whether `rect` crosses enough sides of vertical strokes to be text.
-    fn has_strokes(&self, rect: &Rect) -> bool {
-        let (x0, y0, x1, y1) = self.bounds(rect);
-        let mut columns = vec![false; x1 - x0];
+    /// Groups of touching runs of ink, from the top down.
+    fn blobs(&self) -> Vec<Blob> {
+        let mut blobs: Vec<Blob> = Vec::new();
+        // Where a blob that was joined to another one went.
+        let mut joined: Vec<usize> = Vec::new();
+        let mut above: Vec<(Run, usize)> = Vec::new();
+        for y in 0..self.height {
+            let mut here = Vec::with_capacity(above.len());
+            let mut first = 0;
+            for run in self.runs(y) {
+                let mut blob = blobs.len();
+                blobs.push(Blob::new(run, y));
+                joined.push(blob);
+                // Runs that end before this one starts touch none after it.
+                while above.get(first).is_some_and(|(r, _)| r.end < run.start) {
+                    first += 1;
+                }
+                for &(_, other) in above[first..]
+                    .iter()
+                    .take_while(|(r, _)| r.start <= run.end)
+                {
+                    let other = follow(&mut joined, other);
+                    if other != blob {
+                        let (into, from) = (other.min(blob), other.max(blob));
+                        let part = blobs[from];
+                        blobs[into].add(&part);
+                        joined[from] = into;
+                        blob = into;
+                    }
+                }
+                here.push((run, blob));
+            }
+            above = here;
+        }
+        (0..blobs.len())
+            .filter(|&i| joined[i] == i)
+            .map(|i| blobs[i])
+            .collect()
+    }
+
+    /// The runs of body ink in row `y`, with short gaps bridged.
+    fn runs(&self, y: usize) -> Vec<Run> {
+        let mut runs: Vec<Run> = Vec::new();
+        let row = &self.ink[y * self.width..(y + 1) * self.width];
+        for (x, _) in row.iter().enumerate().filter(|(_, bits)| *bits & BODY != 0) {
+            match runs.last_mut() {
+                Some(run) if x - run.end <= BRIDGE => run.end = x + 1,
+                _ => runs.push(Run {
+                    start: x,
+                    end: x + 1,
+                }),
+            }
+        }
+        runs
+    }
+
+    /// Whether a blob is as tall and full as letters are, crosses enough sides
+    /// of vertical strokes to be some, and lies on a flat background.
+    fn is_lettering(&self, blob: &Blob) -> bool {
+        let (width, height) = blob.size();
+        if !(MIN_HEIGHT..=MAX_HEIGHT).contains(&height)
+            || (blob.filled as f32) < MIN_FILL * (width * height) as f32
+        {
+            return false;
+        }
+        let mut columns = vec![false; width];
         let mut rows = 0;
-        for y in y0..y1 {
-            let row = &self.ink[y * self.width + x0..y * self.width + x1];
+        for y in blob.top..blob.bottom {
+            let row = &self.ink[y * self.width + blob.left..y * self.width + blob.right];
             let mut row_has = false;
             for (x, _) in row
                 .iter()
@@ -189,29 +265,56 @@ impl InkMap {
             rows += usize::from(row_has);
         }
         let stroke_columns = columns.iter().filter(|&&c| c).count();
-        rows >= MIN_STROKE_ROWS
-            && rows as f32 >= MIN_STROKE_ROW_SHARE * (y1 - y0) as f32
-            && stroke_columns as f32 >= MIN_STROKE_COLUMNS * columns.len() as f32
+        rows as f32 >= MIN_STROKE_ROWS * height as f32
+            && stroke_columns as f32 >= MIN_STROKE_COLUMNS * width as f32
+            && self.is_flat(blob)
+    }
+
+    fn is_flat(&self, blob: &Blob) -> bool {
+        let mut histogram = [0usize; 256];
+        for y in blob.top..blob.bottom {
+            for &luma in &self.luma[y * self.width + blob.left..y * self.width + blob.right] {
+                histogram[usize::from(luma)] += 1;
+            }
+        }
+        let background = histogram
+            .windows(2 * SAME_LUMA + 1)
+            .map(|near| near.iter().sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        let pixels = (blob.right - blob.left) * (blob.bottom - blob.top);
+        background as f32 >= MIN_FLAT * pixels as f32
+    }
+
+    /// The blob's box, grown to take in the ascenders and descenders on it.
+    fn with_tails(&self, blob: &Blob) -> Rect {
+        let reach = ((blob.bottom - blob.top) as f32 * TAILS).ceil() as usize;
+        // Ink on its own: a body in the row is the next line's.
+        let is_tail = |y: usize| {
+            let row = &self.ink[y * self.width + blob.left..y * self.width + blob.right];
+            row.iter().any(|&bits| bits != 0) && row.iter().all(|bits| bits & BODY == 0)
+        };
+        let top = (blob.top.saturating_sub(reach)..blob.top)
+            .rev()
+            .take_while(|&y| is_tail(y))
+            .last()
+            .unwrap_or(blob.top);
+        let bottom = (blob.bottom..(blob.bottom + reach).min(self.height))
+            .take_while(|&y| is_tail(y))
+            .last()
+            .map_or(blob.bottom, |y| y + 1);
+        Rect {
+            x: blob.left as f32,
+            y: top as f32,
+            width: (blob.right - blob.left) as f32,
+            height: (bottom - top) as f32,
+        }
     }
 
     /// The part of `rect` inside the image, in whole pixels.
     fn bounds(&self, rect: &Rect) -> (usize, usize, usize, usize) {
         let (x0, y0, x1, y1) = rect.pixel_bounds(self.width as u32, self.height as u32);
         (x0 as usize, y0 as usize, x1 as usize, y1 as usize)
-    }
-
-    /// A blob's cells as a rectangle in image pixels.
-    fn cell_rect(&self, blob: &Blob) -> Rect {
-        let x = blob.min_col * CELL;
-        let y = blob.min_row * CELL;
-        let right = ((blob.max_col + 1) * CELL).min(self.width);
-        let bottom = ((blob.max_row + 1) * CELL).min(self.height);
-        Rect {
-            x: x as f32,
-            y: y as f32,
-            width: (right - x) as f32,
-            height: (bottom - y) as f32,
-        }
     }
 }
 
@@ -256,76 +359,145 @@ fn drop_long_horizontal_edges(ink: &mut [u8], width: usize) {
     }
 }
 
-/// Fills short gaps between inky cells along each row.
-fn bridge_rows(inky: &[bool], cols: usize, rows: usize) -> Vec<bool> {
-    let mut joined = inky.to_vec();
-    for row in 0..rows {
-        let mut last: Option<usize> = None;
-        for col in 0..cols {
-            if !inky[row * cols + col] {
-                continue;
-            }
-            if let Some(prev) = last {
-                let gap = col - prev - 1;
-                if (1..=BRIDGE).contains(&gap) {
-                    joined[row * cols + prev + 1..row * cols + col].fill(true);
-                }
-            }
-            last = Some(col);
+/// Marks the ink in rows that letters have their bodies in: those with
+/// about as many sides of vertical strokes as the strongest row near them.
+/// What's left out is the sparse ink between lines, of ascenders and
+/// descenders, and rows with no vertical stroke at all, such as rules. Close
+/// to the end of a line there are few letters to go by, so two descenders
+/// there can still tie it to the next line.
+fn mark_bodies(ink: &mut [u8], width: usize) {
+    if width == 0 {
+        return;
+    }
+    let height = ink.len() / width;
+    let cells = width.div_ceil(CELL);
+    let mut strokes = vec![0u8; cells * height];
+    let mut counts = vec![0u8; cells];
+    for (row, strokes) in ink.chunks_exact(width).zip(strokes.chunks_exact_mut(cells)) {
+        for (count, cell) in counts.iter_mut().zip(row.chunks(CELL)) {
+            *count = cell.iter().map(|bits| bits & ACROSS).sum();
+        }
+        let mut sum: u8 = counts.iter().take(NEAR_CELLS).sum();
+        for (i, stroke) in strokes.iter_mut().enumerate() {
+            sum += counts.get(i + NEAR_CELLS).copied().unwrap_or(0);
+            *stroke = sum;
+            sum -= i.checked_sub(NEAR_CELLS).map_or(0, |gone| counts[gone]);
         }
     }
-    joined
+
+    let mut strongest = vec![0u8; cells];
+    for y in 0..height {
+        strongest.fill(0);
+        let near = y.saturating_sub(NEAR_ROWS)..(y + NEAR_ROWS + 1).min(height);
+        for row in strokes[near.start * cells..near.end * cells].chunks_exact(cells) {
+            for (most, &stroke) in strongest.iter_mut().zip(row) {
+                *most = (*most).max(stroke);
+            }
+        }
+        let here = &strokes[y * cells..(y + 1) * cells];
+        for (i, cell) in ink[y * width..(y + 1) * width].chunks_mut(CELL).enumerate() {
+            if here[i] > 0 && here[i] >= strongest[i].div_ceil(WEAK) {
+                for bits in cell.iter_mut().filter(|bits| **bits != 0) {
+                    *bits |= BODY;
+                }
+            }
+        }
+    }
 }
 
-/// A group of touching cells.
+/// Neighboring ink in one pixel row, from `start` up to `end`.
+#[derive(Clone, Copy)]
+struct Run {
+    start: usize,
+    end: usize,
+}
+
+/// A group of runs that touch each other from row to row.
+#[derive(Clone, Copy)]
 struct Blob {
-    min_col: usize,
-    max_col: usize,
-    min_row: usize,
-    max_row: usize,
-    inky_cells: usize,
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+    /// How many pixels its runs hold.
+    filled: usize,
 }
 
 impl Blob {
-    fn cell_count(&self) -> usize {
-        (self.max_col - self.min_col + 1) * (self.max_row - self.min_row + 1)
+    fn new(run: Run, y: usize) -> Self {
+        Self {
+            left: run.start,
+            top: y,
+            right: run.end,
+            bottom: y + 1,
+            filled: run.end - run.start,
+        }
+    }
+
+    fn size(&self) -> (usize, usize) {
+        (self.right - self.left, self.bottom - self.top)
+    }
+
+    /// Whether it's as wide as a line of text, or at least a word of one.
+    fn is_line(&self) -> bool {
+        let (width, height) = self.size();
+        width >= MIN_WIDTH && width as f32 >= MIN_ASPECT * height as f32
+    }
+
+    fn add(&mut self, other: &Blob) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
+        self.filled += other.filled;
     }
 }
 
-/// Collects every cell touching `start` (including diagonally).
-fn flood(
-    joined: &[bool],
-    inky: &[bool],
-    seen: &mut [bool],
-    cols: usize,
-    rows: usize,
-    start: usize,
-) -> Blob {
-    let mut blob = Blob {
-        min_col: start % cols,
-        max_col: start % cols,
-        min_row: start / cols,
-        max_row: start / cols,
-        inky_cells: 0,
-    };
-    let mut stack = vec![start];
-    seen[start] = true;
-    while let Some(i) = stack.pop() {
-        let (row, col) = (i / cols, i % cols);
-        blob.min_col = blob.min_col.min(col);
-        blob.max_col = blob.max_col.max(col);
-        blob.min_row = blob.min_row.min(row);
-        blob.max_row = blob.max_row.max(row);
-        blob.inky_cells += usize::from(inky[i]);
-        for next_row in row.saturating_sub(1)..=(row + 1).min(rows - 1) {
-            for next_col in col.saturating_sub(1)..=(col + 1).min(cols - 1) {
-                let j = next_row * cols + next_col;
-                if joined[j] && !seen[j] {
-                    seen[j] = true;
-                    stack.push(j);
-                }
+/// Lettering, and whether it's wide enough to be text by itself. A single
+/// letter or an icon isn't, but it may belong to a line beside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Piece {
+    area: Rect,
+    is_line: bool,
+}
+
+/// `pieces` with those that lie side by side on one line, close together,
+/// joined into one.
+fn join_pieces(mut pieces: Vec<Piece>) -> Vec<Piece> {
+    let mut joined: Vec<Piece> = Vec::with_capacity(pieces.len());
+    // From left to right, so each piece joins what's left of it.
+    pieces.sort_by(|a, b| a.area.x.total_cmp(&b.area.x));
+    for piece in pieces {
+        let before = joined
+            .iter_mut()
+            .find(|before| on_one_line(&before.area, &piece.area));
+        match before {
+            Some(before) => {
+                before.area = before.area.union(&piece.area);
+                before.is_line |= piece.is_line;
             }
+            None => joined.push(piece),
         }
+    }
+    joined.sort_by(|a, b| {
+        let (a, b) = (&a.area, &b.area);
+        a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+    });
+    joined
+}
+
+/// Whether `b`, which starts right of where `a` does, carries on its line.
+fn on_one_line(a: &Rect, b: &Rect) -> bool {
+    let (low, high) = (a.height.min(b.height), a.height.max(b.height));
+    let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    shared > low / 2.0 && high < 2.0 * low && b.x - a.right() <= JOIN * low
+}
+
+/// The blob that `blob` is part of by now.
+fn follow(joined: &mut [usize], mut blob: usize) -> usize {
+    while joined[blob] != blob {
+        joined[blob] = joined[joined[blob]];
+        blob = joined[blob];
     }
     blob
 }
@@ -424,6 +596,102 @@ mod tests {
     }
 
     #[test]
+    fn keeps_lines_set_close_together_apart() {
+        // Three lines of different lengths, 16 px apart. Every fifth letter
+        // reaches down to the next line, as a `g` does to an `h`.
+        let mut image = blank(400, 80);
+        for (line, letters) in [80, 20, 50].into_iter().enumerate() {
+            let y = 10 + 16 * line as u32;
+            for i in 0..letters {
+                let bottom = if i % 5 == 2 { y + 16 } else { y + 9 };
+                fill(&mut image, 10 + i * 4, y, 11 + i * 4, bottom);
+            }
+        }
+        let found = areas(&image, &[]);
+        let widths: Vec<f32> = found.iter().map(|a| a.width).collect();
+        assert_eq!(widths, [318.0, 78.0, 198.0], "{found:?}");
+        // Each with the descenders around it, but not with a second line.
+        assert!(found.iter().all(|a| a.height < 24.0), "{found:?}");
+    }
+
+    #[test]
+    fn joins_the_pieces_of_a_line_of_large_text() {
+        let piece = |x: f32, y: f32, width: f32, height: f32| Piece {
+            area: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            is_line: width > 1.5 * height,
+        };
+        // "+44 20 7946", 22 px apart: a space in text 21 px tall. "20" is
+        // too square to be a line of its own.
+        let (code, area, number) = (
+            piece(20.0, 14.0, 40.0, 21.0),
+            piece(82.0, 15.0, 28.0, 20.0),
+            piece(132.0, 14.0, 64.0, 21.0),
+        );
+        let joined = join_pieces(vec![number, area, code]);
+        assert_eq!(joined, [piece(20.0, 14.0, 176.0, 21.0)]);
+        // Not in text 12 px tall, nor with the line below.
+        let small = [
+            piece(20.0, 14.0, 60.0, 12.0),
+            piece(102.0, 14.0, 60.0, 12.0),
+        ];
+        assert_eq!(join_pieces(small.to_vec()), small);
+        let below = [piece(20.0, 14.0, 60.0, 21.0), piece(84.0, 34.0, 60.0, 21.0)];
+        assert_eq!(join_pieces(below.to_vec()), below);
+    }
+
+    #[test]
+    fn a_row_of_icons_is_no_line() {
+        // Three icons, 24 px wide and tall, 20 px apart.
+        let mut image = blank(200, 60);
+        for icon in 0..3 {
+            for i in 0..8 {
+                let x = 20 + icon * 44 + i * 3;
+                fill(&mut image, x, 15, x + 1, 39);
+            }
+        }
+        assert!(areas(&image, &[]).is_empty());
+    }
+
+    #[test]
+    fn takes_in_ascenders_and_descenders() {
+        let mut image = blank(200, 40);
+        draw_word(&mut image, 20, 14);
+        fill(&mut image, 24, 10, 25, 14);
+        fill(&mut image, 28, 26, 29, 30);
+        let found = areas(&image, &[]);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].y <= 10.0 && found[0].bottom() >= 30.0,
+            "{:?}",
+            found[0]
+        );
+    }
+
+    #[test]
+    fn finds_a_line_with_a_word_in_an_outline() {
+        // A code word in a chat message: an outline around it, taller than
+        // the line. The rest of the line is plain.
+        let mut image = blank(300, 60);
+        draw_word(&mut image, 10, 24);
+        draw_word(&mut image, 106, 24);
+        for y in [16, 43] {
+            fill(&mut image, 100, y, 140, y + 1);
+            fill(&mut image, 150, y, 192, y + 1);
+        }
+        fill(&mut image, 100, 16, 101, 44);
+        fill(&mut image, 191, 16, 192, 44);
+        let found = areas(&image, &[]);
+        let covers = |x: f32| found.iter().any(|a| a.x <= x && x <= a.right());
+        assert!(covers(12.0) && covers(84.0), "{found:?}");
+        assert!(covers(108.0) && covers(180.0), "{found:?}");
+    }
+
+    #[test]
     fn finds_text_on_a_wide_highlight() {
         // A selected list item: a short word on a long colored bar. The
         // bar's edges must not swallow the word.
@@ -502,6 +770,18 @@ mod tests {
         let mut image = blank(100, 100);
         for x in (30..50).step_by(3) {
             fill(&mut image, x, 30, x + 1, 50);
+        }
+        assert!(areas(&image, &[]).is_empty());
+    }
+
+    #[test]
+    fn ignores_texture_with_nothing_flat_behind_it() {
+        // Strokes like a word's, but no two of them equally bright.
+        let mut image = blank(200, 40);
+        for i in 0..40 {
+            let shade = (i * 97 % 256) as u8;
+            let color = Rgba([shade, shade, shade, 255]);
+            fill_with(&mut image, 20 + i * 3, 14, 23 + i * 3, 26, color);
         }
         assert!(areas(&image, &[]).is_empty());
     }
