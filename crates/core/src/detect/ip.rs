@@ -7,13 +7,13 @@
 use super::number::{self, Group};
 use super::{Match, SOFT, Text};
 
-const RULE: &str = "ip-address";
+pub(super) const RULE: &str = "ip-address";
 /// An address may start with a number read as letters if at least this many
 /// of its digits were read as digits.
 const SURE_DIGITS: usize = 6;
-/// Words right before a version number...
+/// Words right before a version number, or one of a section in a document...
 const VERSION_WORDS: &[&str] = &[
-    "version", "ver", "v", "release", "build", "pack", "update", "firmware", "driver",
+    "version", "ver", "v", "release", "build", "pack", "update", "firmware", "driver", "section",
 ];
 /// ...and right before an address.
 const ADDRESS_WORDS: &[&str] = &[
@@ -40,12 +40,38 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     found
 }
 
+/// Whether `header` says addresses are under it: `IP`, `Last IP`,
+/// `IP address`.
+pub(super) fn is_name(header: &[char]) -> bool {
+    let words = number::words_before(header, header.len(), 2);
+    words
+        .iter()
+        .any(|word| matches!(word.as_str(), "ip" | "ips" | "ipv4"))
+}
+
+/// Whether `value`, under such a header or among addresses, can be one: four
+/// numbers, or what the OCR left of them.
+pub(super) fn could_be(value: &str) -> bool {
+    let c: Vec<char> = value.chars().collect();
+    let digits = c.iter().filter(|c| c.is_ascii_digit()).count();
+    let letters = c.iter().filter(|c| c.is_alphabetic()).count();
+    let signs = |c: &char| c.is_alphanumeric() || " .,_:/@".contains(*c);
+    let first = number::group(&c, 0).and_then(|group| self::value(&group.digits));
+    digits >= 4 && 2 * letters <= digits && c.iter().all(signs) && !first.is_some_and(for_nobody)
+}
+
+/// Whether an address that starts with `first` says nothing about anyone:
+/// this PC's own, `0.0.0.0` and netmasks.
+fn for_nobody(first: u32) -> bool {
+    matches!(first, 0 | 127 | 224..)
+}
+
 /// Where an IPv4 address starting at `at` ends, if one does.
 fn v4(c: &[char], at: usize) -> Option<usize> {
     let mut groups = vec![octet(c, at).or_else(|| ten(c, at))?];
     while groups.len() < 4 {
-        let end = last(&groups).chars.end;
-        groups.push(octet(c, after_dot(c, end)?)?);
+        let next = after_dot(c, last(&groups).chars.end)?;
+        groups.push(octet(c, next).or_else(|| number::letters(c, next))?);
     }
     let mut octets = [0; 4];
     for (octet, group) in octets.iter_mut().zip(&groups) {
@@ -70,7 +96,7 @@ fn v4(c: &[char], at: usize) -> Option<usize> {
     }
 
     let [first, rest @ ..] = octets;
-    if matches!(first, 0 | 127 | 224..) || rest == [0, 0, 0] {
+    if for_nobody(first) || rest == [0, 0, 0] {
         return None;
     }
     let word = number::words_before(c, at, 1).pop().unwrap_or_default();
@@ -160,9 +186,11 @@ fn host_sign(c: &[char], at: usize, end: usize) -> bool {
         }
 }
 
-/// Where a private address starting at `at` ends, if the OCR lost one or
-/// two of its dots, as it does in small fonts: `192168.4.17`, `10.6776.108`.
-/// Only the ranges of private networks, as other numbers rarely start so.
+/// Where an address starting at `at` ends, if the OCR lost one or two of its
+/// dots, as it does in small fonts: `192168.4.17`, `10.6776.108`. Only the
+/// ranges of private networks, as other numbers rarely start so, and
+/// addresses with one dot lost that start with three digits, which versions
+/// don't: `203.0.113202`.
 fn lost_dots(c: &[char], at: usize) -> Option<usize> {
     if !number::starts(c, at, &['.']) {
         return None;
@@ -186,6 +214,11 @@ fn lost_dots(c: &[char], at: usize) -> Option<usize> {
     {
         return None;
     }
+    // Four digits after the last dot are a version's: `Chrome 131.0.6778`.
+    let public = groups.len() == 3
+        && groups[0].digits.len() == 3
+        && groups[0].sure == 3
+        && groups[1..].iter().any(|g| g.digits.len() > 4);
     // Where the dots that were read are, as a count of digits before each.
     let read: Vec<usize> = groups
         .iter()
@@ -195,7 +228,7 @@ fn lost_dots(c: &[char], at: usize) -> Option<usize> {
         })
         .take(groups.len() - 1)
         .collect();
-    let private = |dots: [usize; 3]| {
+    let in_use = |dots: [usize; 3]| {
         let [i, j, k] = dots;
         let octets = [&digits[..i], &digits[i..j], &digits[j..k], &digits[k..]].map(value);
         octets.iter().all(Option::is_some)
@@ -203,13 +236,14 @@ fn lost_dots(c: &[char], at: usize) -> Option<usize> {
                 // `10.0.26100` is a version of Windows.
                 (Some(10), Some(second)) => groups.len() == 3 && second != 0,
                 (Some(172), Some(16..=31)) | (Some(192), Some(168)) => true,
+                (Some(100..=223), _) => public,
                 _ => false,
             }
     };
     let n = digits.len();
     let found = (1..n).any(|i| {
         (i + 1..n).any(|j| {
-            (j + 1..n).any(|k| read.iter().all(|dot| [i, j, k].contains(dot)) && private([i, j, k]))
+            (j + 1..n).any(|k| read.iter().all(|dot| [i, j, k].contains(dot)) && in_use([i, j, k]))
         })
     });
     found.then(|| last(&groups).chars.end)
@@ -321,6 +355,10 @@ mod tests {
             (&["192.168.127167"], "192.168.127167"),
             (&["10.6776.108"], "10.6776.108"),
             (&["17229.207.20S"], "17229.207.20S"),
+            // And one lost dot in any other that starts with three digits.
+            (&["203.0.113202"], "203.0.113202"),
+            // A whole number read as letters.
+            (&["from", "198.51.", "lee.", "77"], "198.51. lee. 77"),
         ] {
             assert_eq!(addresses(words), vec![read], "{words:?}");
         }
@@ -377,6 +415,10 @@ mod tests {
             &["10.", "12.", "14.", "16"],
             &["e.g.", "1.2", "or", "3.4"],
             &["10_20_30_40"],
+            // Versions and sections with a number of four digits or more.
+            &["Chrome", "131.0.6778"],
+            &["10.0.26100"],
+            &["see", "section", "11.3.2.5"],
         ] {
             assert!(addresses(words).is_empty(), "{words:?}");
         }

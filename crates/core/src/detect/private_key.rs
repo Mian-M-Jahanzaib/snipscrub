@@ -16,8 +16,9 @@ const DASHES: f32 = 5.0;
 /// How far, in line heights, a body line may start from where the key's
 /// lines start...
 const ALIGN: f32 = 1.0;
-/// ...and may sit below the line above it.
-const LINE_GAP: f32 = 2.5;
+/// ...and may sit below the line above it. Editors leave more than a letter's
+/// height between lines, and the OCR may have missed one.
+const LINE_GAP: f32 = 4.0;
 /// Body lines hold 64 characters, or 70 in OpenSSH keys: text starting past
 /// this many characters from the key's left edge is in another column.
 const LINE_CHARS: f32 = 72.0;
@@ -68,6 +69,9 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
                 continue;
             }
             let text = &texts[line];
+            if bounds.x < begin.word && line_number(text) {
+                continue;
+            }
             if let Some(row) = rows.last_mut().filter(|row| same_row(&bounds, &row.rect)) {
                 // Another piece of a line, read apart from the rest.
                 if let Some(range) = body(text) {
@@ -137,6 +141,12 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// Whether `text` is an editor's line number, read apart from its line.
+fn line_number(text: &Text) -> bool {
+    let mut chars = text.chars.iter();
+    chars.all(|c| c.is_ascii_digit() || *c == SOFT)
 }
 
 /// If `text` is a private key's BEGIN line, what it says about the key.
@@ -398,6 +408,22 @@ mod tests {
         let body = key("b3BlbnNzaC1rZXk", 55);
         let lines = page(&[vec!["1", begin], vec!["2", body.as_str()], vec!["3", end]]);
         assert_eq!(found(&lines), vec![vec![(1, body.clone())]]);
+
+        // The numbers read apart, before the lines they're beside. The first
+        // dashes were read as one sign, and the key's first line was missed.
+        let (a, b) = (key("", 64), key("", 64));
+        let lines = vec![
+            layout(&["12"], 8.0, 14.0),
+            layout(&["13"], 8.0, 28.0),
+            shifted(
+                layout(&["_BEGIN RSA PRIVATE KEY-----"], 8.0, 0.0),
+                4.0 * CHAR,
+            ),
+            shifted(layout(&[a.as_str()], 8.0, 28.0), 4.0 * CHAR),
+            layout(&["14"], 8.0, 42.0),
+            shifted(layout(&[b.as_str()], 8.0, 42.0), 4.0 * CHAR),
+        ];
+        assert_eq!(found(&lines), vec![vec![(3, a.clone()), (5, b.clone())]]);
 
         // Three of the five dashes dropped, and `KEY` read as `REY`: the key
         // still starts five characters left of `BEGIN`.

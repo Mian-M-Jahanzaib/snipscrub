@@ -42,6 +42,29 @@ pub(super) fn group(chars: &[char], at: usize) -> Option<Group> {
     })
 }
 
+/// Digits at `at` that were all read as letters, as in `198.51.lee.77`. By
+/// themselves they're a word: only the digits around them, for the rule to
+/// check, make them a number.
+pub(super) fn letters(chars: &[char], at: usize) -> Option<Group> {
+    let digits: Vec<u32> = chars.get(at..)?.iter().map_while(|&c| digit(c)).collect();
+    let end = at + digits.len();
+    let cut = chars.get(end).is_some_and(|c| c.is_alphanumeric());
+    let only_letters = chars[at..end].iter().all(|c| !c.is_ascii_digit());
+    (digits.len() > 1 && only_letters && !cut).then_some(Group {
+        chars: at..end,
+        digits,
+        sure: 0,
+        cut,
+    })
+}
+
+/// The same, for groups with spaces around them, where a word would be more
+/// likely: one digit `count` times or more, as in `4000 eoee eoee 1844`.
+pub(super) fn repeated(chars: &[char], at: usize, count: usize) -> Option<Group> {
+    letters(chars, at)
+        .filter(|g| g.digits.len() >= count && g.digits.iter().all(|digit| *digit == g.digits[0]))
+}
+
 /// The digits starting at `at` up to a word the OCR stuck to them, as in
 /// `card=4000000000005753code=declined`. Only what was read as digits counts,
 /// as the word may start with an `S` or `o`. One letter is no word: `5309B`

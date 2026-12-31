@@ -6,7 +6,7 @@
 use super::number::{self, Group};
 use super::{Match, Text};
 
-const RULE: &str = "phone-number";
+pub(super) const RULE: &str = "phone-number";
 /// Words before a phone number. One more word may come between, as in
 /// `phone number:`.
 const PHONE_WORDS: &[&str] = &[
@@ -18,8 +18,10 @@ const PHONE_WORDS: &[&str] = &[
     "fax",
     "whatsapp",
 ];
-/// The signs that join the parts of a phone number.
-const JOINTS: &[char] = &['-', '.'];
+/// Words that may follow one of those in a table's header.
+const NUMBER_WORDS: &[&str] = &["number", "numbers", "no", "nr"];
+/// The signs that join the parts of a phone number, or of what isn't one.
+const JOINTS: &[char] = &['-', '.', '_'];
 /// The fewest digits of a number whose country code shows, in case the OCR
 /// lost its end.
 const SHORTEST: usize = 8;
@@ -49,17 +51,50 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     found
 }
 
+/// Whether `header` says phone numbers are under it: `Phone`, `Work mobile`,
+/// `Phone number`.
+pub(super) fn is_name(header: &[char]) -> bool {
+    let words = number::words_before(header, header.len(), 2);
+    let phone = |word: &String| PHONE_WORDS.contains(&word.as_str());
+    match &words[..] {
+        [last, before] if NUMBER_WORDS.contains(&last.as_str()) => phone(before),
+        [last, ..] => phone(last),
+        [] => false,
+    }
+}
+
+/// Whether `value`, under such a header, can be a phone number in any shape.
+pub(super) fn could_be(value: &str) -> bool {
+    let digits = value.chars().filter(char::is_ascii_digit).count();
+    let letters = value.chars().filter(|c| c.is_alphabetic()).count();
+    let signs = |c: char| c.is_alphanumeric() || " +-().".contains(c);
+    let c: Vec<char> = value.chars().collect();
+    matches!(digits, 7..=15)
+        && 3 * letters <= digits
+        && value.chars().all(signs)
+        && !dated(&parts(&c, 0))
+}
+
 /// Where a phone number starting at `at` ends, if one does.
 fn phone_at(c: &[char], at: usize) -> Option<usize> {
     let bracket = c[at] == '(';
     let plus = c[at] == '+';
-    if !number::starts(c, at, JOINTS) {
+    // The OCR loses the space in `call +44 20 7946 0142` at times. The `e` of
+    // `1e+600000` is no word.
+    let letters = |c: &[char]| c.iter().all(|c| c.is_alphabetic());
+    let after_word = plus && at > 1 && letters(&c[at - 2..at]);
+    if !after_word && !number::starts(c, at, JOINTS) {
         return None;
+    }
+    if let Some(end) = bracket.then(|| misread_area(c, at)).flatten() {
+        return Some(end);
     }
     let sign = usize::from(bracket || plus);
     let parts = parts(c, at + sign);
-    // The digits come right away, or a space after the sign.
-    if parts.first()?.group.chars.start > at + 2 * sign {
+    // The digits come right away, or a space after the sign, unless it's a
+    // sum: `+ 123456789000`.
+    let first = parts.first()?.group.chars.start;
+    if first > at + 2 * sign || (plus && first > at + 1 && parts.len() == 1) {
         return None;
     }
     let named = || {
@@ -80,7 +115,66 @@ fn phone_at(c: &[char], at: usize) -> Option<usize> {
     let sure: usize = used.iter().map(|p| p.group.sure).sum();
     let end = used.last()?.group.chars.end;
     // Most of it has to have been read as digits.
-    (3 * sure >= 2 * digits && !number::goes_on(c, end, JOINTS)).then_some(end)
+    let whole = 3 * sure >= 2 * digits && !number::goes_on(c, end, JOINTS);
+    let number = !dated(used) && !decimals(used, c) && !code(&c[at..end]);
+    (whole && number).then_some(end)
+}
+
+/// Whether a date is in it, as in `#060-2024-04-26` or `+9999-12-31 23:59`.
+fn dated(parts: &[Part]) -> bool {
+    parts.windows(3).enumerate().any(|(n, date)| {
+        let [year, month, day] = date else {
+            return false;
+        };
+        let two = |part: &Part, most: u32| match part.group.digits[..] {
+            [a, b] => part.sign && (1..=most).contains(&(10 * a + b)),
+            _ => false,
+        };
+        let years = match year.group.digits[..] {
+            [1, 9, _, _] | [2, 0, _, _] => true,
+            _ => n == 0 && year.group.digits.len() >= 4,
+        };
+        years && two(month, 12) && two(day, 31)
+    })
+}
+
+/// Whether it's code: digits grouped by `_`, as in `0x07_06_05_04_03` and
+/// `2_000_000_000`, or a sum, as in `+ 192 - 1023 - 53`. A single `_` is a
+/// dash misread.
+fn code(c: &[char]) -> bool {
+    let sum = c.starts_with(&['+', ' ']) && c.windows(3).any(|w| w == [' ', '-', ' ']);
+    sum || c.iter().filter(|&&c| c == '_').count() > 1
+}
+
+/// Whether two groups with only a dot between them are a number with
+/// decimals, as in `+345678.5432`. Registries write `+1.2125550142`.
+fn decimals(parts: &[Part], c: &[char]) -> bool {
+    let [whole, rest] = parts else {
+        return false;
+    };
+    let country = matches!(whole.group.digits[..], [1 | 7] | [2..=9, _] | [2..=9, _, _]);
+    c.get(whole.group.chars.end) == Some(&'.')
+        && !(country && rest.group.digits.iter().any(|digit| *digit != 0))
+}
+
+/// Where the number at the bracket at `at` ends, if it's a North American
+/// one whose area code was misread: `(3B) 555-0179`, `(2%) 555-0146`.
+fn misread_area(c: &[char], at: usize) -> Option<usize> {
+    let area = c[at + 1..].iter().take(4).take_while(|&&c| c != ')');
+    let close = at + 1 + area.clone().count();
+    let digits = area.clone().filter(|c| c.is_ascii_digit()).count();
+    let misread = digits < 3 && area.clone().all(|&c| c != ' ' && c != '(');
+    if c.get(close) != Some(&')') || !misread || digits == 0 || close < at + 3 {
+        return None;
+    }
+    let from = close + 1 + usize::from(number::space(c, close + 1));
+    match &parts(c, from)[..] {
+        [exchange, line, ..] if exchange.group.sure == 3 && line.group.sure == 4 && line.sign => {
+            let end = line.group.chars.end;
+            (!number::goes_on(c, end, JOINTS)).then_some(end)
+        }
+        _ => None,
+    }
 }
 
 /// The groups of digits from `from` on, as far as they can be one number.
@@ -92,7 +186,10 @@ fn parts(c: &[char], from: usize) -> Vec<Part> {
             break;
         }
         let whole = number::group(c, start).filter(|g| !g.cut);
-        match whole.or_else(|| number::before_word(c, start)) {
+        let group = whole
+            .or_else(|| number::before_word(c, start))
+            .or_else(|| (!parts.is_empty()).then(|| letters(c, start)).flatten());
+        match group {
             Some(group) if group.digits.len() <= 15 => {
                 k = group.chars.end;
                 let ends = group.cut;
@@ -105,6 +202,15 @@ fn parts(c: &[char], from: usize) -> Vec<Part> {
         }
     }
     parts
+}
+
+/// Digits at `at` that were all read as letters, before a group that wasn't:
+/// `415 SSS 0122`.
+fn letters(c: &[char], at: usize) -> Option<Group> {
+    let group = number::repeated(c, at, 3)?;
+    let (next, _) = after_gap(c, group.chars.end)?;
+    let next = number::group(c, next)?;
+    (next.sure == next.digits.len()).then_some(group)
 }
 
 /// Where the next group of digits starts, and whether a sign is before it:
@@ -145,8 +251,17 @@ fn international(parts: &[Part]) -> Option<usize> {
             return (total <= 15).then_some(n + 1);
         }
     }
-    // Without groups, `+` and a few digits are a count or a sum.
-    let shortest = if parts.len() == 1 { 10 } else { SHORTEST };
+    // Without groups, `+` and a few digits are a count or a sum, and
+    // `+2147483647` is the highest a computer counts to at times: no country
+    // has a code such as 214.
+    let known = full != 11 || matches!(digits[..], [1 | 7, ..]);
+    let unused = matches!(digits[..], [2, 1, 0 | 4 | 5 | 7 | 9, ..] | [2, 8, ..]);
+    let shortest = match parts.len() {
+        1 if unused => return None,
+        1 if known => full,
+        1 => 10,
+        _ => SHORTEST,
+    };
     (total >= shortest).then_some(parts.len())
 }
 
@@ -171,14 +286,33 @@ fn double_zero(c: &[char], parts: &[Part]) -> Option<usize> {
         total += part.group.digits.len();
         if total >= 12 {
             let end = part.group.chars.end;
-            let id = c.get(end) == Some(&'-') && c.get(end + 1).is_some_and(|c| c.is_alphabetic());
-            let order = parts[1..=n]
-                .iter()
-                .all(|p| p.sign && p.group.digits.len() == code.len());
-            return (total <= 15 && !id && !order).then_some(n + 1);
+            let equal = |p: &Part| p.group.digits.len() == code.len();
+            // Nor are the codes of characters, `0028 1100 0029`, a number.
+            let zeros = |p: &Part| p.group.digits.starts_with(&[0, 0]);
+            let order = parts[1..=n].iter().all(|p| p.sign && equal(p))
+                || parts[2..=n].iter().any(zeros)
+                || (parts.len() > n + 1 && parts.iter().all(equal));
+            return (total <= 15 && !product_id(c, end) && !order).then_some(n + 1);
         }
     }
     None
+}
+
+/// Whether what follows the digits that end at `end` is the rest of a
+/// Windows product ID. The OCR may cut it in two before its letters:
+/// `00330-76853-083` `15-AA755`.
+fn product_id(c: &[char], end: usize) -> bool {
+    let rest: Vec<char> = c[end..]
+        .iter()
+        .take_while(|&&c| c != ' ')
+        .copied()
+        .collect();
+    let letters = |a: &char, b: &char| a.is_alphabetic() && b.is_alphabetic();
+    match &rest[..] {
+        ['-', a, ..] if a.is_alphabetic() => true,
+        [.., '-', a, b, _, _, _] => letters(a, b),
+        _ => false,
+    }
 }
 
 /// How many of `parts` make up a North American number without a `+`: an
@@ -214,7 +348,9 @@ fn national(parts: &[Part]) -> Option<usize> {
         total += part.group.digits.len();
         if total >= 10 {
             let twos = parts[..=n].iter().all(|p| p.group.digits.len() == 2);
-            let shape = matches!(first.len(), 3..=5) || twos;
+            // One digit alone is part of a drawing's `010 2.474l-8.61`.
+            let long = parts[..=n].iter().all(|p| p.group.digits.len() > 1);
+            let shape = (matches!(first.len(), 3..=5) && long) || twos;
             return (total <= 11 && n > 0 && shape).then_some(n + 1);
         }
     }
@@ -236,7 +372,7 @@ fn any(parts: &[Part]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::spaced;
+    use super::super::testing::{glued, spaced};
     use super::*;
 
     fn phones(words: &[&str]) -> Vec<String> {
@@ -274,6 +410,7 @@ mod tests {
             "0044 20 7946 0142",
             "0092-300-1234567",
             "0047 8292 8054",
+            "+1.2125550142",
         ] {
             let mut words = vec!["Call"];
             words.extend(number.split(' '));
@@ -296,8 +433,16 @@ mod tests {
             (&["+", "I", "_415-555-0169"], "+ I _415-555-0169"),
             // Its end was lost.
             (&["+44", "20", "7946"], "+44 20 7946"),
-            // The next word is stuck to it.
+            // The next word is stuck to it, or it to the word before.
             (&["phone=(202)", "555-0163code=ok"], "(202) 555-0163"),
+            (
+                &["or", "call+44", "20", "7946", "0142."],
+                "+44 20 7946 0142",
+            ),
+            // Digits read as one letter or sign, and as letters only.
+            (&["to", "(3B)", "555-0179"], "(3B) 555-0179"),
+            (&["to", "(2%)", "555-0146"], "(2%) 555-0146"),
+            (&["+1", "415", "SSS", "0122"], "+1 415 SSS 0122"),
         ] {
             assert_eq!(phones(words), vec![read], "{words:?}");
         }
@@ -341,8 +486,27 @@ mod tests {
             &["123-456-78901"],
             &["555-0142"],
             &["212-555-0142B"],
+            // Code: bytes, sums, dates and headings.
+            &["0x07_06_05_04_03_02_01_00"],
+            &["now", "+", "2_000_000_000"],
+            &["52)", "+", "192", "-", "1023", "-", "53"],
+            &["(+9999-12-31", "23:59)"],
+            &["CHANGELOG.md#060-2024-04-26"],
+            &["7.74545_01427_83414_07640e-4"],
+            &["fma", "1e+600000", "1e+400001"],
+            &["1E+136110821", "7"],
+            &["+1200000000"],
+            &["+345678.5432"],
+            &["<compat>", "0028", "1100", "0029"],
+            &["<compat>", "0028", "1100", "1161", "0029"],
+            &["Decimal(5)", "+", "123456789000"],
+            &["+2147483647"],
+            &["1.75", "0", "010", "2.474l-8.61", "8.61"],
         ] {
             assert!(phones(words).is_empty(), "{words:?}");
         }
+        // A product ID cut in two.
+        let line = glued(&["00330-76853-083", "IS-AA755"]);
+        assert!(find(&Text::new(&[&line])).is_empty());
     }
 }

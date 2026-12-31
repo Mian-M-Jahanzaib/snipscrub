@@ -1,12 +1,16 @@
 //! Payment card numbers: they start like a card a network issues, have as
 //! many digits as its cards do, and end with the check digit the rest gives
 //! (the Luhn checksum, docs/decisions/0004). Masked numbers (`•••• 4242`)
-//! and order numbers aren't long enough or don't add up.
+//! and order numbers aren't long enough or don't add up. Right after a word
+//! like `card` the check digit may be wrong, as one misread digit makes it.
 
 use super::number;
 use super::{Match, SOFT, Text};
 
-const RULE: &str = "card-number";
+pub(super) const RULE: &str = "card-number";
+/// Words before a card number, up to `NEAR` words away: `card for ads 4242 ...`.
+const CARD_WORDS: &[&str] = &["card", "visa", "mastercard", "amex", "debit", "credit"];
+const NEAR: usize = 4;
 /// The most digits a card number has.
 const LONGEST: usize = 19;
 
@@ -29,33 +33,60 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     found
 }
 
+/// Whether `header` says card numbers are under it: `Card`, `Card number`.
+pub(super) fn is_name(header: &[char]) -> bool {
+    let words = number::words_before(header, header.len(), 2);
+    words.iter().any(|word| CARD_WORDS.contains(&word.as_str()))
+}
+
+/// Whether `value`, under such a header, can be a card number.
+pub(super) fn could_be(value: &str) -> bool {
+    let digits = value.chars().filter(char::is_ascii_digit).count();
+    let letters = value.chars().filter(|c| c.is_alphabetic()).count();
+    let signs = |c: char| c.is_alphanumeric() || " -".contains(c);
+    digits + letters >= 13
+        && digits + letters <= LONGEST
+        && 3 * letters <= digits
+        && value.chars().all(signs)
+}
+
 /// Where a card number starting at `at` ends, if one does.
 fn card_at(c: &[char], at: usize) -> Option<usize> {
     if !number::starts(c, at, &['.', '-']) {
         return None;
     }
+    let words = number::words_before(c, at, NEAR);
+    let named = words.iter().any(|word| CARD_WORDS.contains(&word.as_str()));
     let mut digits = Vec::new();
     let mut sure = 0;
     // How many digits come before each space or dash.
     let mut breaks = Vec::new();
     let mut card = None;
     let mut k = at;
+    // Whether every group so far has four digits.
+    let mut fours = true;
     loop {
         let whole = number::group(c, k).filter(|g| !g.cut);
-        let Some(group) = whole.or_else(|| number::before_word(c, k)) else {
+        let group = whole
+            .or_else(|| number::before_word(c, k))
+            .or_else(|| number::repeated(c, k, 4).filter(|_| k > at && fours));
+        let Some(group) = group else {
             break;
         };
+        fours &= group.digits.len() == 4;
         k = group.chars.end;
         sure += group.sure;
         digits.extend(group.digits);
         if digits.len() > LONGEST {
             break;
         }
-        // Most of it has to have been read as digits.
-        if 4 * sure >= 3 * digits.len()
+        // Most of it has to have been read as digits, or half of it if it's
+        // in fours.
+        let enough = 4 * sure >= 3 * digits.len() || (fours && 2 * sure >= digits.len());
+        if enough
             && issued(&digits)
             && grouped(digits.len(), &breaks)
-            && luhn(&digits)
+            && (named || luhn(&digits))
             && !number::goes_on(c, k, &['-', '.'])
         {
             card = Some(k);
@@ -180,6 +211,7 @@ mod tests {
             ),
             (&["4OOO", "0000", "0000", "0O85."], "4OOO 0000 0000 0O85"),
             (&["6011", "1111", "111l", "1117"], "6011 1111 111l 1117"),
+            (&["4000", "eoee", "eoee", "0085"], "4000 eoee eoee 0085"),
             // The next column's number isn't part of it.
             (
                 &["4000", "0000", "0000", "0085", "1200"],
@@ -188,6 +220,15 @@ mod tests {
             // Nor is a word the OCR stuck to it.
             (&["card=4000000000000085code=ok"], "4000000000000085"),
             (&["4000", "0000", "0000", "0085Sold"], "4000 0000 0000 0085"),
+            // A digit misread, after a word that says what it is.
+            (
+                &["Card", "number:", "4242", "4242", "4242", "4212"],
+                "4242 4242 4242 4212",
+            ),
+            (
+                &["my", "visa", "is", "4000000000000035"],
+                "4000000000000035",
+            ),
         ] {
             assert_eq!(cards(words), vec![card], "{words:?}");
         }
@@ -198,6 +239,8 @@ mod tests {
     #[test]
     fn leaves_other_numbers_alone() {
         for words in [
+            // Not a card's length.
+            &["card", "4242", "4242", "4242"],
             // One digit off, or not a card's first digits.
             &["4242424242424241"][..],
             &["1735689600000"],
@@ -211,6 +254,8 @@ mod tests {
             &["0.4242424242424242"],
             &["a4242424242424242"],
             &["4242424242424242f"],
+            // Words between numbers.
+            &["4000", "else", "less", "0085"],
             // Not split where cards are.
             &["42", "424242", "42424242"],
         ] {

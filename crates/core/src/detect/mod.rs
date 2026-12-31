@@ -11,7 +11,8 @@
 //! One rule per file: `email`, `keys` (keys and tokens with a known format),
 //! `private_key`, `ip`, `card`, `phone`, `login` (URLs and connection
 //! strings with a password in them), `named` (secrets that only their name
-//! gives away) and `word_list` (the user's own words). `number` reads digits
+//! gives away), `table` (what a column's other cells or its header say is
+//! sensitive) and `word_list` (the user's own words). `number` reads digits
 //! for the rules that match them.
 
 mod card;
@@ -24,6 +25,7 @@ mod named;
 mod number;
 mod phone;
 mod private_key;
+mod table;
 mod word_list;
 
 use std::ops::Range;
@@ -48,16 +50,24 @@ const JOINERS: &[char] = &[
 /// Windows OCR's words keep apart.
 const TOUCHING: f32 = 0.05;
 /// Pieces of a row that different passes read are one run when they're this
-/// close, in line heights: a space between two words leaves up to about 0.95,
-/// and columns are further apart.
+/// close, in line heights or in letter widths, whichever is more: a space
+/// between two words leaves up to about 0.95 heights, or 1.4 letters in a
+/// code font whose letters are wide, and columns are further apart.
 const SAME_RUN: f32 = 1.0;
+const SAME_RUN_LETTERS: f32 = 1.6;
+/// A soft space (see `SOFT`) narrower than this many letters, or than this
+/// share of the usual gap on a line of `USUAL_WORDS` words or more, is no
+/// space at all but a word cut in two: `fai` `led`.
+const CUT_LETTERS: f32 = 0.3;
+const CUT_USUAL: f32 = 0.5;
+const USUAL_WORDS: usize = 4;
 /// Letters so thin that where two passes' pieces of a row meet, one may be
 /// the edge of the letter before, read again: `SG` `i.ZRr9`.
 const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
 /// Put between words closer than `GLUED` with no symbol between them.
 /// Windows OCR splits long codes like that, at narrow letters (`sk_l` `ive_`),
 /// but a narrow font's real spaces are as wide. The rules for keys read
-/// across it; the email rule takes it as a space.
+/// across it; the email rule takes it as a space, unless it's in `cuts`.
 const SOFT: char = '\u{2009}';
 
 /// The rules that see one run of text at a time.
@@ -90,14 +100,15 @@ pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let mut hits = in_runs(&texts, own_words);
     hits.extend(named::find_apart(&texts));
     hits.extend(private_key::find(&texts));
+    hits.extend(table::find(&texts, &hits));
     hits.extend(named::find_again(&texts, &hits));
     findings(&texts, hits)
 }
 
 /// What still shows in a painted image, given its reading. The rules run as
-/// in `detect`, except the one that looks for a value apart from its name:
-/// with their values painted over, the names left would each take the next
-/// text beside or below them for theirs.
+/// in `detect`, except those that look for a value apart from its name or
+/// its column's header: with their values painted over, the names left would
+/// each take the next text beside or below them for theirs.
 pub fn detect_left(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
     let mut hits = in_runs(&texts, own_words);
@@ -169,6 +180,8 @@ struct Text<'a> {
     /// Thin letters starting a piece that touches the one before (see
     /// `THIN`), which the rules for keys may skip.
     stray: Vec<usize>,
+    /// The soft spaces too narrow to be one (see `CUT_LETTERS`).
+    cuts: Vec<usize>,
 }
 
 impl<'a> Text<'a> {
@@ -180,10 +193,12 @@ impl<'a> Text<'a> {
             chars: Vec::new(),
             from: Vec::new(),
             stray: Vec::new(),
+            cuts: Vec::new(),
         };
         // The last word, and which piece it's in.
         let mut before: Option<(&Word, usize)> = None;
         for (p, line) in pieces.iter().enumerate() {
+            let usual = usual_gap(line);
             for word in &line.words {
                 let mut skip = 0;
                 if let Some((last, piece)) = before {
@@ -194,7 +209,12 @@ impl<'a> Text<'a> {
                             text.stray.push(text.chars.len());
                         }
                         Join::Glued => {}
-                        Join::Soft => text.space(SOFT),
+                        Join::Soft => {
+                            if same_line && cut(last, word, usual) {
+                                text.cuts.push(text.chars.len());
+                            }
+                            text.space(SOFT);
+                        }
                         Join::Space => text.space(' '),
                     }
                 }
@@ -301,7 +321,14 @@ fn runs(reading: &Reading) -> Vec<Text<'_>> {
     // right as any piece of the run.
     let mut runs: Vec<(Vec<&Line>, Rect)> = Vec::new();
     for (line, rect) in pieces {
-        match runs.iter_mut().find(|(_, end)| beside(end, &rect)) {
+        let letter = letter_width(line);
+        let carried_on = runs.iter_mut().find(|(run, end)| {
+            let narrower = run
+                .last()
+                .map_or(letter, |last| letter_width(last).min(letter));
+            beside(end, &rect, narrower)
+        });
+        match carried_on {
             Some((run, end)) => {
                 run.push(line);
                 let right = end.right().max(rect.right());
@@ -324,13 +351,40 @@ fn runs(reading: &Reading) -> Vec<Text<'_>> {
 }
 
 /// Whether a line in box `b` carries on the text of the line in box `a`:
-/// mostly at the same height, starting less than `SAME_RUN` line heights
-/// after it ends (or before it ends, where the two overlap).
-fn beside(a: &Rect, b: &Rect) -> bool {
+/// mostly at the same height, starting less than a space's width (see
+/// `SAME_RUN`) after it ends, or before it ends, where the two overlap.
+/// `letter` is how wide the letters of the narrower of the two are.
+fn beside(a: &Rect, b: &Rect, letter: f32) -> bool {
     let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
-    shared >= 0.5 * a.height.min(b.height)
-        && b.x > a.x
-        && b.x - a.right() < SAME_RUN * a.height.max(b.height)
+    let space = (SAME_RUN * a.height.max(b.height)).max(SAME_RUN_LETTERS * letter);
+    shared >= 0.5 * a.height.min(b.height) && b.x > a.x && b.x - a.right() < space
+}
+
+/// How wide a letter of `line` is on average.
+fn letter_width(line: &Line) -> f32 {
+    let width: f32 = line.words.iter().map(|w| w.rect.width).sum();
+    let letters: usize = line.words.iter().map(|w| w.text.chars().count()).sum();
+    width / letters.max(1) as f32
+}
+
+/// The usual gap between the words of `line`, if there are enough to tell.
+fn usual_gap(line: &Line) -> Option<f32> {
+    let mut gaps: Vec<f32> = line
+        .words
+        .windows(2)
+        .map(|w| w[1].rect.x - w[0].rect.right())
+        .collect();
+    gaps.sort_by(f32::total_cmp);
+    (line.words.len() >= USUAL_WORDS).then(|| gaps[gaps.len() / 2])
+}
+
+/// Whether the gap between `a` and `b` is too narrow for a space (see
+/// `CUT_LETTERS`), on a line where gaps are usually `usual` wide.
+fn cut(a: &Word, b: &Word, usual: Option<f32>) -> bool {
+    let gap = b.rect.x - a.rect.right();
+    let letters = a.text.chars().count() + b.text.chars().count();
+    let letter = (a.rect.width + b.rect.width) / letters.max(1) as f32;
+    gap < CUT_LETTERS * letter || usual.is_some_and(|usual| gap < CUT_USUAL * usual)
 }
 
 /// How two words, read one after the other on a row, join up.

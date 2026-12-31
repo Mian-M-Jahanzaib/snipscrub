@@ -1,16 +1,32 @@
 //! Emails: `name@domain.tld`. The rule takes a soft space (see `SOFT`) as
 //! a space: in a narrow font, `to lena@` leaves as small a gap as a split.
+//! Only where the gap is too narrow for any space does it read on.
 
 use super::{Match, SOFT, Text};
 
 const RULE: &str = "email";
 /// Characters of the part before `@`, besides letters and digits.
 const LOCAL: &str = "._%+-'";
+/// Where most people's mailboxes are. A name right before one of these is an
+/// address even if the OCR read its `@` as a letter: `lenaagmail.com`.
+const MAIL_HOSTS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "hotmail.com",
+    "outlook.com",
+    "yahoo.com",
+    "icloud.com",
+    "proton.me",
+    "protonmail.com",
+];
+/// What comes before `@` in Kotlin, as in `this@MainActivity.finish()`.
+const KOTLIN: &[&str] = &["this", "super"];
 /// Image file suffixes that follow `@` in names like `icon@2x.png`.
 const IMAGE_SUFFIXES: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp"];
 
 pub(super) fn find(text: &Text) -> Vec<Match> {
     let c = &text.chars;
+    let cut = |k: usize| text.cuts.contains(&k);
     let mut found = Vec::new();
     // Where the last match ended: the next one can't reach back into it.
     let mut taken = 0;
@@ -20,7 +36,9 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         }
         let mut start = at;
         while start > taken
-            && (c[start - 1].is_ascii_alphanumeric() || LOCAL.contains(c[start - 1]))
+            && (c[start - 1].is_ascii_alphanumeric()
+                || LOCAL.contains(c[start - 1])
+                || cut(start - 1))
         {
             start -= 1;
         }
@@ -35,7 +53,12 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
             continue;
         }
         let mut end = at + 1;
-        while end < c.len() && (c[end].is_ascii_alphanumeric() || c[end] == '.' || c[end] == '-') {
+        while end < c.len()
+            && (c[end].is_ascii_alphanumeric()
+                || matches!(c[end], '.' | '-')
+                || comma_for_dot(c, at + 1, end)
+                || cut(end))
+        {
             end += 1;
         }
         let mut end = domain_end(c, at + 1, end);
@@ -44,7 +67,13 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
             end -= 1;
         }
         let start = quoted_start(c, taken, start, end).unwrap_or(start);
-        if start < at && domain(&c[at + 1..end]) {
+        let host: Vec<char> = c[at + 1..end]
+            .iter()
+            .copied()
+            .filter(|&c| c != SOFT)
+            .collect();
+        let name: String = c[start..at].iter().filter(|&&c| c != SOFT).collect();
+        if start < at && domain(&host) && !KOTLIN.contains(&name.as_str()) {
             found.push(Match {
                 rule: RULE,
                 chars: start..end,
@@ -52,7 +81,47 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
             taken = end;
         }
     }
+    found.extend(misread_at(c));
     found
+}
+
+/// Addresses whose `@` was read as a letter or digit, by where they end (see
+/// `MAIL_HOSTS`).
+fn misread_at(c: &[char]) -> Vec<Match> {
+    let inside = |c: char| c.is_ascii_alphanumeric() || LOCAL.contains(c);
+    let mut found = Vec::new();
+    let mut start = 0;
+    while start < c.len() {
+        let len = c[start..].iter().take_while(|&&c| inside(c)).count();
+        let mut end = start + len;
+        while end > start && !c[end - 1].is_ascii_alphanumeric() {
+            end -= 1;
+        }
+        let word: String = c[start..end].iter().collect();
+        let word = word.to_ascii_lowercase();
+        let name = MAIL_HOSTS.iter().find_map(|host| word.strip_suffix(host));
+        // `mail.yahoo.com` is a site, and so is what follows a `/`.
+        let named = name.is_some_and(|name| {
+            name.len() > 3 && name.ends_with(|c: char| c.is_ascii_alphanumeric())
+        });
+        if named && !in_url(c, start) {
+            found.push(Match {
+                rule: RULE,
+                chars: start..end,
+            });
+        }
+        start += len.max(1);
+    }
+    found
+}
+
+/// Whether the comma at `k` was a dot, in the domain that starts at `from`:
+/// `lena@quartz,example.org`. After a dot it ends the address, as in a list.
+fn comma_for_dot(c: &[char], from: usize, k: usize) -> bool {
+    c[k] == ','
+        && k > from
+        && !c[from..k].contains(&'.')
+        && c.get(k + 1).is_some_and(char::is_ascii_alphanumeric)
 }
 
 /// Whether the text before `start`, back to a space, holds `://`.
@@ -103,7 +172,7 @@ fn domain_end(c: &[char], from: usize, mut end: usize) -> usize {
     let mut labels = Vec::new();
     let mut start = from;
     for (k, &ch) in c.iter().enumerate().take(end).skip(from) {
-        if ch == '.' {
+        if matches!(ch, '.' | ',') {
             labels.push(start..k);
             start = k + 1;
         }
@@ -125,15 +194,19 @@ fn domain_end(c: &[char], from: usize, mut end: usize) -> usize {
 
 /// Whether `d` looks like a domain: two or more labels between dots, the
 /// last starting with a letter and holding two or more (OCR may read `o` in
-/// `.com` as `0`). `2x.png`, as in `icon@2x.png`, is a file name.
+/// `.com` as `0`). `2x.png`, as in `icon@2x.png`, is a file name, and
+/// `Gdk.ByteArray` a name in code.
 fn domain(d: &[char]) -> bool {
-    let labels: Vec<&[char]> = d.split(|&c| c == '.').collect();
+    let labels: Vec<&[char]> = d.split(|c| matches!(c, '.' | ',')).collect();
     let Some(tld) = labels.last() else {
         return false;
     };
     let file_name = labels.len() == 2
         && matches!(labels[0], [n, 'x'] if n.is_ascii_digit())
         && IMAGE_SUFFIXES.contains(&tld.iter().collect::<String>().to_ascii_lowercase().as_str());
+    let mixed =
+        tld.iter().any(char::is_ascii_lowercase) && tld.iter().any(char::is_ascii_uppercase);
+    let in_code = mixed && tld.len() > 4;
     labels.len() >= 2
         && labels
             .iter()
@@ -141,12 +214,14 @@ fn domain(d: &[char]) -> bool {
         && tld.first().is_some_and(char::is_ascii_alphabetic)
         && tld.iter().filter(|c| c.is_ascii_alphabetic()).count() >= 2
         && !file_name
+        && !in_code
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{glued, spaced};
+    use super::super::testing::{glued, layout, spaced};
     use super::*;
+    use crate::Line;
 
     fn emails(words: &[&str]) -> Vec<String> {
         let line = spaced(words);
@@ -193,6 +268,7 @@ mod tests {
             vec!["mcosta@granite-systems.example.net"]
         );
         assert_eq!(emails(&["lena@example.c0m"]), vec!["lena@example.c0m"]);
+        assert_eq!(emails(&["LENA@Example.COM"]), vec!["LENA@Example.COM"]);
         // `_` read as a space inside quotes.
         assert_eq!(
             emails(&["\"aiko", "mensah@example.test\","]),
@@ -214,6 +290,53 @@ mod tests {
             emails(&["to", "mensah@example.test"]),
             vec!["mensah@example.test"]
         );
+        // The first dot read as a comma. In a list, it ends the address.
+        assert_eq!(
+            emails(&["<noor@quartz,example.org>"]),
+            vec!["noor@quartz,example.org"]
+        );
+        assert_eq!(
+            emails(&["noor@example.org,lena@example.org"]),
+            vec!["noor@example.org", "lena@example.org"]
+        );
+    }
+
+    #[test]
+    fn finds_addresses_whose_at_sign_was_read_as_a_letter() {
+        // Gmail has no names this short, so these are nobody's.
+        for (words, address) in [
+            (&["from", "lenaagmail.com,"][..], "lenaagmail.com"),
+            (&["<lena0gmail.com>"], "lena0gmail.com"),
+        ] {
+            assert_eq!(emails(words), vec![address]);
+        }
+        for words in [
+            &["gmail.com"][..],
+            &["mail.yahoo.com"],
+            &["https://notgmail.com/a"],
+            &["smtp.gmail.com:587"],
+        ] {
+            assert!(emails(words).is_empty(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_cut_in_two_is_one() {
+        let found = |line: &Line| -> Vec<String> {
+            let text = Text::new(&[line]);
+            let matches = find(&text).into_iter();
+            matches.map(|m| text.string(m.chars)).collect()
+        };
+        // A gap of a sixth of a letter's width is none.
+        let line = layout(&["zara.iyer", "53@exam", "ple.com"], 1.6, 0.0);
+        assert_eq!(found(&line), vec!["zara.iyer53@example.com"]);
+        // Nor is one far narrower than the others on the line.
+        let mut line = spaced(&["receipt", "sent", "to", "zara.iyer", "53@example.com"]);
+        line.words[4].rect.x -= 5.0;
+        assert_eq!(found(&line), vec!["zara.iyer53@example.com"]);
+        // As narrow as the others, it's a space in a narrow font.
+        let line = glued(&["receipt", "sent", "to", "zara", "lena@example.com"]);
+        assert_eq!(found(&line), vec!["lena@example.com"]);
     }
 
     #[test]
@@ -254,6 +377,8 @@ mod tests {
             &["name", "@", "example.com"],
             &["@"],
             &["mail@-example.com"],
+            &["this@MainActivity.finish()"],
+            &["[method@Gdk.ByteArray]"],
             &["https://ghp_token@github.com/org/repo.git"],
         ] {
             assert!(emails(words).is_empty(), "{words:?}");

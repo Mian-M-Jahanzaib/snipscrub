@@ -18,6 +18,10 @@ struct Format {
 
 const ANY: usize = usize::MAX;
 
+/// Kinds of keys on a security key, as SSH names them:
+/// `sk-ssh-ed25519-cert-v01@openssh.com`.
+const ALGORITHMS: &[&str] = &["sk-ssh-", "sk-ecdsa-"];
+
 /// The formats v0.1 knows. The first that matches wins.
 const FORMATS: &[Format] = &[
     Format {
@@ -153,6 +157,10 @@ fn key_at(text: &Text, at: usize) -> Option<(&'static str, usize)> {
         format.prefixes.iter().find_map(|prefix| {
             let body = prefix_end(text, at, prefix)?;
             let end = body_end(text, body, format);
+            let is_name = |name: &str| text.string(at..end).starts_with(name);
+            if ALGORITHMS.iter().any(|name| is_name(name)) {
+                return None;
+            }
             let len = text.chars[body..end].iter().filter(|&&c| c != SOFT).count();
             (format.min..=format.max)
                 .contains(&len)
@@ -418,6 +426,8 @@ mod tests {
             [masked_bullets.as_str()],
             [publishable.as_str()],
             [digest.as_str()],
+            ["sk-ssh-ed25519-cert-v01@openssh.com"],
+            ["sk-ecdsa-sha2-nistp256@openssh.com"],
             [too_short.as_str()],
             [inside_a_word.as_str()],
             [commit],

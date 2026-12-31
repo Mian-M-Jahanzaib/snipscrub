@@ -33,6 +33,8 @@ const NAMES: &[(&str, &[&str])] = &[
     (PASSWORD, &["mot", "de", "passe"]),
     (PASSWORD, &["identified", "by"]),
     (PASSWORD, &["security", "key"]),
+    // How `netsh wlan show profile` shows a Wi-Fi password.
+    (PASSWORD, &["key", "content"]),
     (SECRET, &["secret"]),
     (SECRET, &["token"]),
     (SECRET, &["bearer"]),
@@ -88,15 +90,21 @@ const PLAIN_WORDS: &[&str] = &[
     "none",
     "undefined",
     "string",
+    "str",
     "text",
     "char",
     "varchar",
     "bool",
     "boolean",
     "integer",
+    "int",
     "number",
     "bytes",
     "object",
+    "any",
+    "unknown",
+    "read",
+    "write",
     "required",
     "optional",
     "missing",
@@ -112,6 +120,10 @@ const PLAIN_WORDS: &[&str] = &[
     "empty",
     "unset",
     "never",
+    "pass",
+    "passed",
+    "fail",
+    "failed",
     "weak",
     "strong",
     "password",
@@ -121,6 +133,10 @@ const PLAIN_WORDS: &[&str] = &[
     "prompt",
     "base64",
     "sha256",
+    "sha-256",
+    "argon2",
+    "argon2id",
+    "pbkdf2",
 ];
 /// Words that make `... / value` a user and a password.
 const LOGIN_WORDS: &[&str] = &[
@@ -141,7 +157,7 @@ enum Sign {
     Env,
     /// `=` or `:`, with or without spaces.
     Set,
-    /// The word `is`.
+    /// The word `is`, or `==` in code, where a value is only looked at.
     Is,
     /// Only a space, or the `/` in `admin / ...`.
     Space,
@@ -170,10 +186,15 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         let known = found[..named]
             .iter()
             .any(|m| m.chars.start < value.end && value.start < m.chars.end);
-        if !known && hinted(&words_before(c, value.start, NEAR)) {
+        // `secret+Yc7yKIdqo...`: the OCR lost the space between the two.
+        let hint = HINTS
+            .iter()
+            .filter(|hint| starts_with(&c[value.clone()], hint));
+        let hint = hint.map(|hint| hint.len()).max().unwrap_or(0);
+        if !known && (hint > 0 || hinted(&words_before(c, value.start, NEAR))) {
             found.push(Match {
                 rule: SECRET,
-                chars: value,
+                chars: value.start + hint..value.end,
             });
         }
     }
@@ -273,8 +294,12 @@ fn ends_in_name(c: &[char]) -> Option<(Option<&'static str>, bool)> {
         end = c[..end].iter().rposition(|&c| c == '(')?;
         end -= usize::from(end > 0 && space(c, end - 1));
     }
-    if let Some((rule, _)) = name_before(c, end) {
-        return Some((Some(rule), signed));
+    if let Some((rule, name)) = name_before(c, end) {
+        // `pass` alone does nothing in Python.
+        let pass = c[name..end] == ['p', 'a', 's', 's'];
+        let before = c[..name].iter().rev().find(|c| !matches!(**c, ' ' | SOFT));
+        let alone = before.is_none_or(|c| !in_name(*c));
+        return (signed || !pass || !alone).then_some((Some(rule), signed));
     }
     hinted(&words_before(c, end, 2)).then_some((None, signed))
 }
@@ -303,7 +328,32 @@ fn named_at(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
     let (start, sign, quoted) = value_start(c, name, end)?;
     let value = value(c, start, quoted, sign);
     let line = name_starts_run(c, name) && value.end + 2 >= c.len();
-    likely(rule, &string(c, &value), sign, quoted, line).then_some((rule, value))
+    let text = string(c, &value);
+    let named = !names_itself(c, name..end, &text) && !of_assembly(c, end);
+    (named && likely(rule, &text, sign, quoted, line)).then_some((rule, value))
+}
+
+/// Whether the value is its own name, as in `SecurityKey = "security-key"`
+/// and `auth_token = 'auth_token'`.
+fn names_itself(c: &[char], name: Range<usize>, value: &str) -> bool {
+    let letters = |c: &char| c.is_alphanumeric().then(|| c.to_ascii_lowercase());
+    let before = c[..name.start].iter().rev().take_while(|c| in_name(**c));
+    let name = name.start - before.count()..name.end;
+    let value: Vec<char> = value.chars().filter_map(|c| letters(&c)).collect();
+    let name: Vec<char> = c[name].iter().filter_map(letters).collect();
+    name == value
+}
+
+/// Whether the name that ends at `end` is `PublicKeyToken`, which .NET shows
+/// after a library's name and is the same for everyone.
+fn of_assembly(c: &[char], end: usize) -> bool {
+    let name = "publickeytoken";
+    end >= name.len() && starts_with(&c[end - name.len()..], name)
+}
+
+fn starts_with(c: &[char], word: &str) -> bool {
+    let start = c.iter().take(word.len());
+    start.map(char::to_ascii_lowercase).eq(word.chars())
 }
 
 fn string(c: &[char], range: &Range<usize>) -> String {
@@ -312,7 +362,7 @@ fn string(c: &[char], range: &Range<usize>) -> String {
 }
 
 /// The rule and start of the name of a secret that ends at `end`.
-fn name_before(c: &[char], end: usize) -> Option<(&'static str, usize)> {
+pub(super) fn name_before(c: &[char], end: usize) -> Option<(&'static str, usize)> {
     let letter = |k: usize| c.get(k).is_some_and(|c| c.is_alphanumeric());
     if end == 0 || !letter(end - 1) || letter(end) {
         return None;
@@ -403,6 +453,13 @@ fn looks_random(value: &str) -> bool {
     if hex {
         return value.len() >= RANDOM_HEX && value.contains(|c: char| c.is_ascii_alphabetic());
     }
+    // `51EEE242-AD87-11d3-9C1E-0090278BBD99` is an id, and
+    // `KEY_ISO_Level2_Latch` a name.
+    let parts: Vec<&str> = value.split('_').collect();
+    let id = value.split('-').map(str::len).eq([8, 4, 4, 4, 12]);
+    if id || (parts.len() >= 3 && parts.iter().all(|part| is_word(part))) {
+        return false;
+    }
     // In random text, most characters are of another kind than the one
     // before. In names made of words, few are.
     let kind = |c: u8| match c {
@@ -418,7 +475,34 @@ fn looks_random(value: &str) -> bool {
         .count();
     let mixed = value.contains(|c: char| c.is_ascii_lowercase())
         && value.contains(|c: char| c.is_ascii_uppercase());
-    mixed && value.len() >= RANDOM && changes * 5 >= value.len() * 2
+    let random = changes * 5 >= value.len() * 2 && in_words(value) * 5 < value.len() * 3;
+    mixed && value.len() >= RANDOM && random
+}
+
+/// Whether `part` is written like a word in a name: `iso`, `ISO`, `Level2`.
+fn is_word(part: &str) -> bool {
+    let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
+    let small = letters.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let capitals = letters.len() - small.len();
+    small.chars().all(|c| c.is_ascii_lowercase()) && (capitals <= 1 || small.is_empty())
+}
+
+/// How many characters of `value` are in words, as in `Dot11SetDefaultKeyId`:
+/// three small letters or more, or two after a capital.
+fn in_words(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let mut count = 0;
+    let mut k = 0;
+    while k < bytes.len() {
+        let capital = usize::from(bytes[k].is_ascii_uppercase());
+        let small = bytes[k + capital..].iter();
+        let word = capital + small.take_while(|b| b.is_ascii_lowercase()).count();
+        if word >= 3 {
+            count += word;
+        }
+        k += word.max(1);
+    }
+    count
 }
 
 /// Whether nothing but signs comes before the word that holds `name`.
@@ -437,6 +521,11 @@ fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize, Sign, bool
     // `<password>hunter2</password>`
     if at(end) == Some('>') && c[end..].windows(2).any(|pair| pair == ['<', '/']) {
         return Some((end + 1, Sign::Set, false));
+    }
+    // `token::Paren` is a name in code.
+    let path = at(end) == Some(':') && at(end + 1) == Some(':');
+    if path && at(end + 2).is_some_and(|c| in_name(c) || matches!(c, '{' | '$')) {
+        return None;
     }
     // `config["password"] = `, `**Password:** `
     let mut k = end;
@@ -466,25 +555,37 @@ fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize, Sign, bool
 /// Skips the signs and spaces at `k`, before a value. The OCR may return
 /// some of them twice where two pieces of a row meet (`": ": "`), or read
 /// `=` as a dash and `:` as a dot. Returns where they end, `Set` if there
-/// was a `:` or `=` and `Space` if not, and whether they end in a quote.
+/// was a `:` or `=` (`Is` for `==`) and `Space` if not, and whether they end
+/// in a quote.
 fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
     let mut end = k;
     let (mut set, mut quoted) = (false, false);
+    // `=`, or `==` and `!=`
+    let rest = c.get(k..).unwrap_or_default().iter();
+    let signs = rest.skip_while(|c| matches!(**c, ' ' | SOFT));
+    let signs = signs.take_while(|c| matches!(c, '=' | '!')).count();
     while let Some(&ch) = c.get(end) {
         let dash = ch == '-' && space(c, end + 1) && end > k;
-        let next_quoted = c.get(end + 2).is_some_and(|c| QUOTES.contains(*c));
+        let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
         match ch {
             ':' | '=' => (set, quoted) = (true, false),
+            '!' if !set && c.get(end + 1) == Some(&'=') => {}
             '>' if set => {}
             ' ' | SOFT | '•' => {}
             '-' if dash => {}
-            '.' if space(c, end + 1) && next_quoted => {}
+            '.' if space(c, end + 1) && quote(end + 2) => quoted = false,
+            // `b"..."` and `f"..."` in code
+            'b' | 'f' | 'r' | 'u' if set && !quoted && quote(end + 1) => {}
             _ if QUOTES.contains(ch) && !quoted => quoted = true,
             _ => break,
         }
         end += 1;
     }
-    let sign = if set { Sign::Set } else { Sign::Space };
+    let sign = match (set, signs) {
+        (false, _) => Sign::Space,
+        (true, 0 | 1) => Sign::Set,
+        (true, _) => Sign::Is,
+    };
     (end, sign, quoted)
 }
 
@@ -549,8 +650,8 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
     let digit = has(|c| c.is_ascii_digit());
     let symbol = has(|c| !c.is_alphanumeric() && c != ' ');
     let inside = value
-        .find(is_odd)
-        .is_some_and(|at| at > 0 && at + 1 < value.len());
+        .char_indices()
+        .any(|(at, c)| is_odd(c) && at > 0 && at + 1 < value.len());
     let kinds = [lower, upper, digit, symbol]
         .iter()
         .filter(|&&kind| kind)
@@ -572,14 +673,31 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
         Sign::Env => rule != PASSWORD || !place(value),
         Sign::Set => !code(value) && (digit || (symbol && kinds > 1) || (line && !upper)),
         // In a sentence, `10:42pm` and `2026-06-23T18:39Z` are times.
-        _ if code(value) || value.chars().filter(|c| c.is_alphabetic()).count() < 3 => false,
+        _ if code(value) || is_option(value) => false,
+        _ if value.chars().filter(|c| c.is_alphabetic()).count() < 3 => false,
         Sign::Is => (digit && length >= 6) || (kinds >= 3 && inside),
         Sign::Space => {
-            let long = digit && length >= 16 && !of_words(value);
-            let mixed = kinds >= 3 && !of_words(value) && (digit || (inside && length >= 8));
-            long || mixed
+            // `pass force_zip64 to ...` names a variable.
+            let variable = !upper && value.contains('_') && value.chars().all(in_name);
+            let long = digit && length >= 16;
+            let mixed = kinds >= 3 && (digit || (inside && length >= 8));
+            (long || mixed) && !variable && !of_words(value)
         }
     }
+}
+
+/// Whether `value`, in a table's column of secrets, can be one.
+pub(super) fn could_be(value: &str) -> bool {
+    let word = value.trim_matches(|c: char| !c.is_alphanumeric());
+    let plain = PLAIN_WORDS.contains(&word.to_lowercase().as_str());
+    value.chars().count() >= 4 && !plain && !stands_in(value) && !place(value)
+}
+
+/// Whether `value` is no word nor a date, but made up to be a secret.
+pub(super) fn looks_made_up(value: &str) -> bool {
+    let letter = value.contains(|c: char| c.is_alphabetic());
+    let other = value.contains(|c: char| c.is_ascii_digit() || is_odd(c));
+    letter && other && !of_words(value)
 }
 
 /// Signs that passwords have and words don't.
@@ -589,7 +707,7 @@ fn is_odd(c: char) -> bool {
 
 /// Whether `value` stands in for a secret: a mask (`****`), a variable
 /// (`${DB_PASSWORD}`, `%TOKEN%`), or a place to fill in (`<password>`,
-/// `your-api-key`).
+/// `your-api-key`, `Bearer ${token}`).
 pub(super) fn stands_in(value: &str) -> bool {
     let first = value.chars().next();
     let same = value.chars().count() > 1 && value.chars().all(|c| Some(c) == first);
@@ -605,29 +723,82 @@ pub(super) fn stands_in(value: &str) -> bool {
         .any(|s| value.starts_with(s));
     let mask = value.contains(['•', '●', '∙']) || value.contains("***") || value.contains("...");
     let your = value.to_ascii_lowercase().starts_with("your");
-    same || variable || place || mask || your
+    let part = ["%s", "${"].iter().any(|s| value.contains(s));
+    same || variable || place || mask || your || part
 }
 
 /// Whether `value` is a name and value of its own: `KEY=...`.
 fn pair(value: &str) -> bool {
     value
+        .trim_start_matches('(')
         .split_once('=')
         .is_some_and(|(name, rest)| rest.contains(|c| c != '=') && name.chars().all(in_name))
 }
 
-/// Whether an unquoted `value` is code or a place: a call, a field
-/// (`config.password`), a path or a link.
+/// Whether an unquoted `value` is code or a place: a call, a type
+/// (`Option<Token>`, `&'static`), a field (`config.password`, `$user->pass`),
+/// a constant (`MAX_PATH`, `0x04`, `16u32`), a path or a link.
 fn code(value: &str) -> bool {
+    // What a sign or an opening bracket is in front of is a name.
+    let (refers, value) = match value.trim_start_matches('(') {
+        inner if inner.starts_with(['&', '*', '$', '@', '\\']) => {
+            (true, inner[1..].trim_start_matches('\''))
+        }
+        inner => (inner.len() < value.len(), inner),
+    };
     let name_end = value
         .find(|c: char| !in_name(c) && c != '.')
         .unwrap_or(value.len());
-    let name = &value[..name_end];
-    let call = name_end > 0 && value[name_end..].starts_with(['(', '[']);
-    let field = name_end == value.len()
-        && name.contains('.')
-        && !name.contains(|c: char| c.is_ascii_digit());
-    let link = value.starts_with("http://") || value.starts_with("https://");
-    call || field || link || value.starts_with('/') || place(value)
+    let (name, rest) = value.split_at(name_end);
+    let digit = name.contains(|c: char| c.is_ascii_digit());
+    let after = |signs: &[&str]| name_end > 0 && signs.iter().any(|sign| rest.starts_with(sign));
+    let call = after(&["(", "[", "!(", "![", "!{", "::", "->"]) || (refers && after(&["{", "\\"]));
+    let inner = rest.strip_prefix('<');
+    let generic = name_end > 0
+        && inner.is_some_and(|t| t.starts_with(|c: char| c.is_alphabetic() || "&'$*".contains(c)));
+    let slice = refers && value.starts_with('[');
+    let last = name.rsplit('.').next().unwrap_or_default();
+    // `settings.oauth2_token`, but not `winter.2026`
+    let snake = last.contains('_') && !value.contains(|c: char| c.is_uppercase());
+    let dotted = name.contains('.');
+    let field = rest.is_empty() && ((refers || dotted) && !digit || dotted && snake);
+    // Codes to type in have digits in every part: `AB12_CD34`.
+    let parts: Vec<&str> = last.split('_').filter(|part| !part.is_empty()).collect();
+    let capitals = |part: &&str| part.len() > 2 && part.chars().all(|c| c.is_ascii_uppercase());
+    let constant = rest.is_empty()
+        && last.contains('_')
+        && !last.contains(|c: char| c.is_ascii_lowercase())
+        && parts.iter().any(capitals);
+    let hex = value.strip_prefix("0x").unwrap_or_default();
+    let hex = matches!(hex.len(), 1..=8) && hex.chars().all(|c| c.is_ascii_hexdigit());
+    let number = hex || number_type(value);
+    let link = ["http://", "https://"].iter().any(|s| value.starts_with(s)) || value.contains("](");
+    let name = call || generic || slice || field || constant;
+    name || number || link || value.starts_with('/') || place(value)
+}
+
+/// Whether `value` is a type of number, or a number with its type:
+/// `uint64_t`, `1024u32`, `-5_000i64`, `4096UL`.
+fn number_type(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    let digit = |c: char| c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
+    let kind = value.trim_start_matches(digit);
+    let counted = value.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+    let name = kind.trim_end_matches("_t").trim_end_matches(digit);
+    let bits = &kind.trim_end_matches("_t")[name.len()..];
+    let sized = matches!(bits, "8" | "16" | "32" | "64" | "128");
+    match name {
+        "i" | "u" | "f" | "int" | "uint" | "float" => sized || (counted && kind == "u"),
+        "isize" | "usize" => bits.is_empty(),
+        "l" | "ll" | "ul" | "ull" => counted && bits.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `value` is an option of a command, as in ``Pass `--target` ``.
+fn is_option(value: &str) -> bool {
+    let name = value.strip_prefix("--").or_else(|| value.strip_prefix('-'));
+    name.is_some_and(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
 /// Whether `value` is a path: `/home/dana`, `~/.ssh`, `C:\\Users`.
@@ -664,9 +835,11 @@ fn after_slash(c: &[char], k: usize) -> Option<(&'static str, Range<usize>)> {
     // `10.0.0.1/api-v2` is a path, and `user / Projects-2` a place in a
     // menu, unless the value has signs that names don't.
     let mixed = text.contains(char::is_lowercase) && text.contains(char::is_uppercase);
+    // `root / 'notes.txt'` is one too, in Python.
+    let quoted = text.contains(|c| QUOTES.contains(c));
     let login = words.iter().skip(1).any(is_login)
         || words.first().is_some_and(is_login) && text.contains(is_odd);
-    (login && (spaced || mixed) && likely(PASSWORD, &text, Sign::Space, false, false))
+    (login && !quoted && (spaced || mixed) && likely(PASSWORD, &text, Sign::Space, false, false))
         .then_some((PASSWORD, value))
 }
 
@@ -764,6 +937,7 @@ mod tests {
                 "SilverTiger3590",
             ),
             ("PIN and passcode: 482913", "482913"),
+            ("    Key Content            : k2h8-Qx9", "k2h8-Qx9"),
             ("router admin 10.0.0.1 / T2nf$JtNsc6zaf", "T2nf$JtNsc6zaf"),
             ("router admin 10.0.0.1/oPjSR$zHnFAjfQ", "oPjSR$zHnFAjfQ"),
             ("admin / S3cure#App", "S3cure#App"),
@@ -774,6 +948,12 @@ mod tests {
             ("<password>S3cureApp1</password>", "S3cureApp1"),
             ("Authorization: Basic YWRtaW46UzNjdXJl", "YWRtaW46UzNjdXJl"),
             ("the wifi password is hunter2", "hunter2"),
+            ("wifi password is $cCn!b-ym*mi+SFpKY", "$cCn!b-ym*mi+SFpKY"),
+            ("password: &Rapid4916", "&Rapid4916"),
+            ("password: winter.2026", "winter.2026"),
+            ("password: 1024u33x", "1024u33x"),
+            ("if password == \"hunter2\":", "hunter2"),
+            ("SECRET = b\"k2h8\"", "k2h8"),
             (
                 "office wifi password is P@ssword-Staging",
                 "P@ssword-Staging",
@@ -808,10 +988,15 @@ mod tests {
                 assert_eq!(secrets(&line), vec![], "{line}");
             }
         }
+        // The space before the value was lost.
+        let random = key("+", 38);
+        assert_eq!(one(&format!("secret{random}")), Some(random));
         for line in [
             format!("publishable key {}", key("pk_live_", 24)),
             format!("deploy key ssh-ed25519 {}", key("AAAAC3", 40)),
+            "ISO_Level2_Latch: Key = Key(ffi::GDK_KEY_ISO_Level2_Latch as u32);".to_string(),
             "key: MyCompany2026ProductLaunchPlan".to_string(),
+            "SetKey: Dot11ExtSetKeyMappingKey1".to_string(),
             "partnerKey: order_id2".to_string(),
         ] {
             assert_eq!(secrets(&line), vec![], "{line}");
@@ -832,6 +1017,7 @@ mod tests {
             ("\"PASSWORD\": \"Blue-ri ger4084S\",", "Blue-ri ger4084S"),
             // Signs that two passes both read, and a lost `_`.
             ("\"PASSWORD\": \": \"LuckyMaple2568\",", "LuckyMaple2568"),
+            ("\"PASSWORD\":\". \"S3cure#Admin\",", "S3cure#Admin"),
             ("DB_PASSWORD=letmein 2026", "letmein 2026"),
             ("AWS SECRET ACCESSs_KEY=\"ApsRkBnag\"", "ApsRkBnag"),
         ] {
@@ -956,6 +1142,12 @@ mod tests {
             // Too far below, or not under the name's line.
             &[("Token:", 0.0, 0.0), ("a8f5f167f44f4964", 0.0, 60.0)],
             &[("Token:", 0.0, 0.0), ("a8f5f167f44f4964", 200.0, 15.0)],
+            // Python's `pass`.
+            &[
+                ("def run(self): pass", 0.0, 0.0),
+                ("(extra78, x) = 'xy'", 0.0, 15.0),
+            ],
+            &[("... pass", 0.0, 0.0), ("Run4_x2-7", 0.0, 15.0)],
         ] {
             assert_eq!(apart(lines), Vec::<String>::new(), "{lines:?}");
         }
@@ -992,6 +1184,51 @@ mod tests {
             "secret = os.environ[\"SECRET_KEY\"]",
             "password=password, timeout=30",
             "token = next(tokens)",
+            "pub paren_token: token::Paren,",
+            "struct_token: Token![struct],",
+            "semi_token: Option<Token![;]>,",
+            "fn login(user: &str, password: &str)",
+            "const TIMESTAMP_TOKEN: &'static str",
+            "pw_passwd: *mut c_char,",
+            "let token = &self.cached_token;",
+            "Password: LSA_UNICODE_STRING,",
+            "SYS_memfd_secret: c_long = __X32_SYSCALL_BIT + 447;",
+            "cached_token: CachedToken<'i>,",
+            "The password is argon2id hashed",
+            "MATCH_PASS = 0x04,",
+            "const ERROR_NO_TOKEN: WIN32_ERROR = 1008u32;",
+            "const ERR_WRONG_PASSWORD: i32 = -2147212282i32;",
+            "#define MAX_TOKEN 65536UL",
+            "uint32_t token: uint64_t,",
+            "token = settings.oauth2_token",
+            "fn derive_from(master_key: &[u8]) -> Self {",
+            "fn open(token: Option<*const u16>)",
+            "id-token: write",
+            "} else if (token === LEFT_BRACE) {",
+            "elif token == 'account':",
+            "return token !== constants2.END_OF_INPUT;",
+            "if cache_token != current_token:",
+            "if not mod or token != \"import\":",
+            "pbkdf2(password=b'password', salt=b'salt')",
+            "$auth = \"auth=Bearer $token\\001\\001\";",
+            "our $exists_token = \\undef;",
+            "token: `Basic ${Buffer.from(user)}`",
+            "one complete token (whitespace_split=True).",
+            "with password C<$pass>.",
+            "if (password != \"none given\") {",
+            "my $auth_token = 'auth_token';",
+            "$pass = $e->pass;",
+            "callback(pass => $opt{password})",
+            "my ($token) = $client->client_start",
+            "token = (NAME, 'Hello')",
+            "USER_PASSWD = \"%s:%s\" % (USER, PASSWD)",
+            "$out = $as->{pass} ? \"PASS\" : \"FAIL\";",
+            "root / 'foo.txt').read_text(",
+            "2 GiB, pass force_zip64 to use",
+            "HKEY\\CLSID\\{51EEE242-AD87-11d3-9C1E-0090278BBD99}",
+            "password: str",
+            "SecurityKey = \"security-key\",",
+            "System.Data, PublicKeyToken=b77a5c561934e089",
             // Text
             "Password: Required",
             "Token: (none)",
@@ -1011,6 +1248,7 @@ mod tests {
             "AWS_ACCESS_KEY ID=AKIAJF374B",
             "Settings / Accounts-2 / Users",
             // Commands
+            "Pass `--target aarch64-apple-darwin` or similar",
             "docker run -p 5432:5432 postgres:16",
             "ssh -p2222 deploy@example.com",
         ] {
