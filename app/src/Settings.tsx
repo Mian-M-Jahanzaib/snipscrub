@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { changeSettings, loadSettings, sentence, type Settings } from "./api";
 
 /** What the user can set, in a dialog over the rest of the window. */
@@ -39,29 +39,51 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
         <>
           <fieldset>
             <legend>When a screenshot has something private in it</legend>
-            <label>
-              <input
-                type="radio"
-                name="mode"
-                checked={!settings.askFirst}
-                onChange={() => change({ askFirst: false })}
-              />
-              Hide it right away
-              <small>A clean one takes its place on the clipboard.</small>
-            </label>
-            <label>
-              <input
-                type="radio"
-                name="mode"
-                checked={settings.askFirst}
-                onChange={() => change({ askFirst: true })}
-              />
-              Ask me first
-              <small>
-                This window opens and shows what would be hidden. Until you choose
-                Copy, the screenshot stays on the clipboard as it is.
-              </small>
-            </label>
+            <Option
+              group="mode"
+              title="Hide it right away"
+              chosen={!settings.askFirst}
+              onChoose={() => change({ askFirst: false })}
+            >
+              A clean one takes its place on the clipboard.
+            </Option>
+            <Option
+              group="mode"
+              title="Ask me first"
+              chosen={settings.askFirst}
+              onChoose={() => change({ askFirst: true })}
+            >
+              This window opens and shows what would be hidden. Until you choose
+              Copy, the screenshot stays on the clipboard as it is.
+            </Option>
+          </fieldset>
+          <fieldset>
+            <legend>When Windows saves that screenshot as a file too</legend>
+            <Option
+              group="keep"
+              title="Keep both"
+              chosen={settings.keep === "both"}
+              onChoose={() => change({ keep: "both" })}
+            >
+              The clean one is in the Screenshots folder. The original goes to a
+              folder of its own in there, called Originals.
+            </Option>
+            <Option
+              group="keep"
+              title="Keep only the clean one"
+              chosen={settings.keep === "clean"}
+              onChoose={() => change({ keep: "clean" })}
+            >
+              The original goes to the Recycle Bin.
+            </Option>
+            <Option
+              group="keep"
+              title="Keep only the original"
+              chosen={settings.keep === "original"}
+              onChoose={() => change({ keep: "original" })}
+            >
+              The file stays as Windows saved it.
+            </Option>
           </fieldset>
           <label className="words">
             Your own words
@@ -87,5 +109,25 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
         </button>
       </footer>
     </dialog>
+  );
+}
+
+interface OptionProps {
+  /** Only one of those with the same group can be chosen. */
+  group: string;
+  title: string;
+  chosen: boolean;
+  onChoose: () => void;
+  /** What it means. */
+  children: ReactNode;
+}
+
+function Option({ group, title, chosen, onChoose, children }: OptionProps) {
+  return (
+    <label>
+      <input type="radio" name={group} checked={chosen} onChange={onChoose} />
+      {title}
+      <small>{children}</small>
+    </label>
   );
 }

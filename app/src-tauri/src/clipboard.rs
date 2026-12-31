@@ -73,6 +73,13 @@ impl Picture {
         Ok(Self(vec![(png(), burn::to_png(image)?), (CF_DIB, bitmap)]))
     }
 
+    /// The PNG file, if it's there as one.
+    pub fn png(&self) -> Option<&[u8]> {
+        let png = png();
+        let mut parts = self.0.iter();
+        parts.find_map(|(format, data)| (*format == png).then_some(data.as_slice()))
+    }
+
     /// How big it is, which is quick to tell.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.0.iter().find_map(|(format, data)| {

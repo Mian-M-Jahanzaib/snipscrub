@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tauri_windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -19,7 +20,6 @@ use webview2_com::{
     ProcessFailedEventHandler, take_pwstr,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
 
 /// Keeps the engine off the network. Left alone, WebView2 connects to
 /// Microsoft seconds after the window opens (docs/decisions/0011).
@@ -163,7 +163,7 @@ pub fn shorten_menus(view: &ICoreWebView2) -> Result<()> {
     Ok(())
 }
 
-fn shorten(menu: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows_core::Result<()> {
+fn shorten(menu: &ICoreWebView2ContextMenuRequestedEventArgs) -> tauri_windows::core::Result<()> {
     unsafe {
         let items = menu.MenuItems()?;
         let mut count = 0;

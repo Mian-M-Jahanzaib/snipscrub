@@ -1,6 +1,5 @@
-//! Where Windows may have put the original of a copied picture besides the
-//! clipboard. The app tells the user, and leaves it alone
-//! (docs/decisions/0006, 0024).
+//! Where the original of a picture may be besides the clipboard. The window
+//! tells the user (docs/decisions/0024, 0032).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,6 +13,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{FOLDERID_Screenshots, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::Result;
+
+use crate::replace::Original;
 
 /// How long before or after the copy Windows may make a file of the same
 /// screenshot.
@@ -29,39 +30,58 @@ pub struct Elsewhere {
     history: bool,
     /// and goes to the user's other devices.
     synced: bool,
-    /// It's in the folder for screenshots,
-    saved: bool,
+    /// It's a file, in this folder,
+    file: Option<Folder>,
     /// and OneDrive uploads that.
     uploaded: bool,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Folder {
+    /// Where Windows saved it.
+    Screenshots,
+    /// The one for originals.
+    Originals,
+    /// The Recycle Bin.
+    Bin,
+}
+
 impl Elsewhere {
-    /// Where a picture of this size may be that was copied or saved at `time`.
-    /// Only what `was_copied` can be in the history.
-    pub fn look(size: (u32, u32), time: SystemTime, was_copied: bool) -> Self {
+    /// Where the original of a picture may be, if this is its file. Only what
+    /// `was_copied` can be in the history.
+    pub fn look(original: Option<&Original>, was_copied: bool) -> Self {
         let history = was_copied.then(history).flatten();
         let (history, synced) = history.unwrap_or_default();
-        let file = file(size, time);
+        let (folder, path) = match original {
+            Some(Original::Here(path)) => (Some(Folder::Screenshots), Some(path)),
+            Some(Original::Folder(path)) => (Some(Folder::Originals), Some(path)),
+            Some(Original::Bin) => (Some(Folder::Bin), None),
+            None => (None, None),
+        };
         let drives = || ONE_DRIVE.iter().filter_map(env::var_os);
         Self {
             history,
             synced,
-            saved: file.is_some(),
-            uploaded: file.is_some_and(|file| is_in(&file, drives())),
+            file: folder,
+            uploaded: path.is_some_and(|path| is_in(path, drives())),
         }
     }
 }
 
-/// The file Windows made of a screenshot of this size that was copied at `time`.
-pub fn file(size: (u32, u32), time: SystemTime) -> Option<PathBuf> {
-    file_in(&screenshots()?, size, time)
-}
-
-fn file_in(folder: &Path, size: (u32, u32), time: SystemTime) -> Option<PathBuf> {
+/// The file in `folder` of a screenshot of this size that was copied at `time`,
+/// if it's one that `counts`.
+pub fn file(
+    folder: &Path,
+    size: (u32, u32),
+    time: SystemTime,
+    counts: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let files = fs::read_dir(folder).ok()?.flatten();
     let near = files.filter_map(|file| {
         let created = file.metadata().ok()?.created().ok()?;
-        belong(time, created).then(|| (apart(time, created), file.path()))
+        let is_near = belong(time, created) && counts(&file.path());
+        is_near.then(|| (apart(time, created), file.path()))
     });
     let same = near.filter(|(_, file)| image::image_dimensions(file).is_ok_and(|it| it == size));
     same.min_by_key(|(apart, _)| *apart).map(|(_, file)| file)
@@ -131,7 +151,7 @@ mod tests {
             image.save(folder.join(name)).unwrap();
             created(name, time);
         };
-        let find = || file_in(&folder, (30, 20), copied);
+        let find = || file(&folder, (30, 20), copied, |_| true);
         let seconds = Duration::from_secs;
 
         save("another size.png", 31, copied);
@@ -145,7 +165,10 @@ mod tests {
         save("after.png", 30, copied + seconds(2));
         assert_eq!(find(), Some(folder.join("after.png")));
 
-        assert_eq!(file_in(&folder.join("none"), (30, 20), copied), None);
+        let is_clean = |file: &Path| file.ends_with("after.png");
+        let find = |folder: &Path| file(folder, (30, 20), copied, |file| !is_clean(file));
+        assert_eq!(find(&folder), Some(folder.join("before.png")));
+        assert_eq!(find(&folder.join("none")), None);
         fs::remove_dir_all(folder).unwrap();
     }
 

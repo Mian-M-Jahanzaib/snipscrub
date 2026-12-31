@@ -55,11 +55,19 @@ fn save_in(folder: &Path, name: &str, png: &[u8]) -> io::Result<PathBuf> {
 
 /// Opens the folder `file` is in, with the file selected.
 pub fn show(file: &Path) -> io::Result<()> {
-    let windows = env::var_os("windir").ok_or(ErrorKind::NotFound)?;
     // It wants its quotes in a place of its own choosing.
-    let select = format!("/select,\"{}\"", file.display());
+    explore(&format!("/select,\"{}\"", file.display()))
+}
+
+/// Opens the Recycle Bin.
+pub fn show_bin() -> io::Result<()> {
+    explore("shell:RecycleBinFolder")
+}
+
+fn explore(what: &str) -> io::Result<()> {
+    let windows = env::var_os("windir").ok_or(ErrorKind::NotFound)?;
     let explorer = Path::new(&windows).join("explorer.exe");
-    Command::new(explorer).raw_arg(select).spawn()?;
+    Command::new(explorer).raw_arg(what).spawn()?;
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   copyPicture,
+  replaceOriginal,
   savePicture,
   sentence,
   showSaved,
@@ -8,6 +9,7 @@ import {
   type Area,
   type Choice,
   type Picture,
+  type Place,
 } from "./api";
 import Elsewhere from "./Elsewhere";
 import { changed, type Mark } from "./geometry";
@@ -111,8 +113,13 @@ export default function Review(props: Props) {
     });
   const save = () =>
     use(async () => {
-      const name = await savePicture(number, choice);
-      return { text: `Saved as ${name} in Pictures\\SnipScrub.`, saved: true };
+      const { name, folder } = await savePicture(number, choice);
+      return { text: `Saved as ${name} in ${folder}.`, saved: true };
+    });
+  const replace = () =>
+    use(async () => {
+      await replaceOriginal(number, choice);
+      return { text: "Replaced." };
     });
 
   // The newest of these, without listening anew each time.
@@ -191,7 +198,7 @@ export default function Review(props: Props) {
             </li>
           )}
         </ul>
-        {count > 0 && <Elsewhere number={number} onError={fail} />}
+        {count > 0 && <Elsewhere number={number} onReplace={replace} onError={fail} />}
         <footer>
           <p role="status">
             {note?.text}{" "}
@@ -219,15 +226,18 @@ export default function Review(props: Props) {
   );
 }
 
+/** Whether the original is still where the user would take it from. */
+const isThere = (place: Place) => place === "clipboard" || place === "file";
+
 function title(hidden: number, { found, trouble, place }: Picture): string {
-  if (hidden > 0 && place !== "memory") return `Hide ${things(hidden)}?`;
+  if (hidden > 0 && isThere(place)) return `Hide ${things(hidden)}?`;
   if (hidden > 0) return `${things(hidden)} ${hidden === 1 ? "is" : "are"} hidden`;
   if (trouble) return "Couldn't check this picture";
   return found.length > 0 ? "Nothing is hidden" : "Nothing private found";
 }
 
 function hint(hidden: number, { found, trouble, place }: Picture): string {
-  if (hidden > 0 && place !== "memory") {
+  if (hidden > 0 && isThere(place)) {
     const those = hidden === 1 ? "it" : "them";
     return place === "clipboard"
       ? `The one on the clipboard still shows ${those}. Copy puts this one there instead.`
@@ -239,6 +249,7 @@ function hint(hidden: number, { found, trouble, place }: Picture): string {
       clipboard: "It's still on the clipboard as it was.",
       memory: "That's why it was taken off the clipboard.",
       file: "The file stays as it is.",
+      away: "",
     };
     return `${sentence(trouble)} ${where[place]} Drag over the picture to hide what's private, then copy it.`;
   }

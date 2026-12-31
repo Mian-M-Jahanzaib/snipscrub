@@ -115,7 +115,7 @@ mod tests {
             let news = news.recv_timeout(Duration::from_secs(30));
             let last = match watch.last() {
                 Last::Other => panic!("nobody saw the picture: {news:?}"),
-                Last::Unchecked => panic!("the check goes on and on: {news:?}"),
+                Last::Unchecked(..) => panic!("the check goes on and on: {news:?}"),
                 Last::Checked(last) => last,
             };
             assert_eq!(news, Ok(News::Hidden(2)));

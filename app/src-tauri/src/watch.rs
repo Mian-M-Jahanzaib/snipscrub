@@ -93,8 +93,14 @@ pub enum News {
     /// It was only saved, not copied, and this many private things are in it,
     /// or it couldn't be checked, and why.
     Saved(result::Result<usize, String>),
-    /// The user chose the original.
-    Back,
+    /// It was only saved, and its file is a clean one now, with this many
+    /// things hidden.
+    Cleaned(usize),
+    /// A clean one is on the clipboard, but the file still shows everything,
+    /// and why.
+    Stays(String),
+    /// The user chose the original, and where that is now.
+    Back(Place),
     /// Something else was copied, and nothing is known about that yet.
     Over,
 }
@@ -103,9 +109,11 @@ impl News {
     /// Where the original is now.
     pub fn place(&self) -> Place {
         match self {
-            Self::Fine | Self::Found(_) | Self::Unsure(_) | Self::Back => Place::Clipboard,
-            Self::Hidden(_) | Self::TakenOff(_) | Self::Over => Place::Memory,
+            Self::Fine | Self::Found(_) | Self::Unsure(_) => Place::Clipboard,
+            Self::Hidden(_) | Self::TakenOff(_) | Self::Stays(_) | Self::Over => Place::Memory,
             Self::Saved(_) => Place::File,
+            Self::Cleaned(_) => Place::Away,
+            Self::Back(place) => *place,
         }
     }
 }
@@ -119,6 +127,8 @@ pub enum Place {
     Memory,
     /// It was only saved, and never copied.
     File,
+    /// The same, but a clean one has the file's place now.
+    Away,
 }
 
 /// What's known about the user's last picture.
@@ -126,8 +136,9 @@ pub enum Last {
     /// What was copied last is no picture, or there's more to it, such as the
     /// cells it shows.
     Other,
-    /// It's still being checked, so there will be news.
-    Unchecked,
+    /// It's still being checked, so there will be news. That's its number, and
+    /// the picture itself.
+    Unchecked(u64, Arc<Picture>),
     Checked(Checked),
 }
 
@@ -148,6 +159,8 @@ pub struct Checked {
     pub found: Verdict,
     /// What the user chose to hide, if they did.
     pub choice: Option<Choice>,
+    /// Why its file still shows everything, though it shouldn't.
+    pub stays: Option<String>,
 }
 
 /// The watch, which goes on until the program ends.
@@ -166,7 +179,9 @@ enum Order {
     Last(Sender<Last>),
     Copy(Picture, Checked, Sender<Result<()>>),
     Counts((u32, u32), SystemTime, Sender<bool>),
-    Saved(Arc<Picture>, SystemTime, Verdict),
+    Saved(Arc<Picture>, SystemTime, Verdict, bool, Sender<Option<u64>>),
+    Replaced(u64, Choice),
+    Stays(u64, String),
 }
 
 impl Watch {
@@ -253,10 +268,27 @@ impl Watch {
         self.ask(|answer| Order::Counts(size, time, answer))
     }
 
-    /// Tells it what's private in a screenshot that was saved at `time`. If it
-    /// counts, it's the last picture now.
-    pub fn saved(&self, picture: Arc<Picture>, time: SystemTime, found: Verdict) {
-        self.order(Order::Saved(picture, time, found));
+    /// Tells it what's private in a screenshot that was saved at `time`, and
+    /// whether a clean one has the file's place by now. If it counts, it's the
+    /// last picture from then on, with the number this returns.
+    pub fn saved(
+        &self,
+        picture: Arc<Picture>,
+        time: SystemTime,
+        found: Verdict,
+        is_clean: bool,
+    ) -> Option<u64> {
+        self.ask(|answer| Order::Saved(picture, time, found, is_clean, answer))
+    }
+
+    /// Tells it that the file of a picture shows what `choice` makes of it.
+    pub fn replaced(&self, number: u64, choice: Choice) {
+        self.order(Order::Replaced(number, choice));
+    }
+
+    /// Tells it why the file of a picture still shows everything.
+    pub fn stays(&self, number: u64, why: String) {
+        self.order(Order::Stays(number, why));
     }
 
     fn ask<T>(&self, order: impl FnOnce(Sender<T>) -> Order) -> T {
@@ -315,6 +347,8 @@ struct Copied {
     found: Option<Verdict>,
     /// What the user chose to hide, if they did.
     choice: Option<Choice>,
+    /// Why its file still shows everything, though it shouldn't.
+    stays: Option<String>,
 }
 
 /// Does all that has to do with the clipboard, on the thread of the hidden
@@ -384,7 +418,11 @@ impl Swapper {
             Order::Counts(size, time, answer) => {
                 let _ = answer.send(self.counts(size, time));
             }
-            Order::Saved(picture, time, found) => self.add_saved(picture, time, found),
+            Order::Saved(picture, time, found, is_clean, answer) => {
+                let _ = answer.send(self.add_saved(picture, time, found, is_clean));
+            }
+            Order::Replaced(number, choice) => self.file_is_replaced(number, choice),
+            Order::Stays(number, why) => self.file_stays(number, why),
         }
     }
 
@@ -427,6 +465,7 @@ impl Swapper {
             clean: None,
             found: None,
             choice: None,
+            stays: None,
         });
         if self.to_check.send((self.count, original)).is_err() {
             self.settle(self.count, Outcome::Unsure("nothing checks it".into()));
@@ -540,8 +579,16 @@ impl Swapper {
         }
     }
 
-    /// Puts the original back, once it's checked.
+    /// Puts the original back, once it's checked. If only its file was taken
+    /// away, there's nothing to do on the clipboard.
     fn bring_back(&mut self) {
+        if let Some(copied) = &mut self.copied
+            && copied.place == Place::Away
+        {
+            copied.place = Place::File;
+            let number = copied.number;
+            return self.say(number, News::Back(Place::File));
+        }
         let was_taken = |copied: &Copied| copied.place == Place::Memory && copied.found.is_some();
         if !self.copied.as_ref().is_some_and(was_taken) {
             return;
@@ -557,7 +604,7 @@ impl Swapper {
             copied.was_copied = true;
             let number = copied.number;
             drop(open);
-            self.say(number, News::Back);
+            self.say(number, News::Back(Place::Clipboard));
         }
     }
 
@@ -567,7 +614,7 @@ impl Swapper {
         }
         if let Some(copied) = &self.copied {
             let Some(found) = copied.found.clone() else {
-                return Last::Unchecked;
+                return Last::Unchecked(copied.number, Arc::clone(&copied.original));
             };
             return Last::Checked(Checked {
                 number: copied.number,
@@ -577,6 +624,7 @@ impl Swapper {
                 was_copied: copied.was_copied,
                 found,
                 choice: copied.choice.clone(),
+                stays: copied.stays.clone(),
             });
         }
         // One with nothing private in it isn't kept, as it's still there.
@@ -589,6 +637,7 @@ impl Swapper {
                 was_copied: true,
                 found: Ok([].into()),
                 choice: None,
+                stays: None,
             }),
             None => Last::Other,
         }
@@ -599,7 +648,7 @@ impl Swapper {
         Open::by(self.window).put(clean)?;
         let hidden = checked.choice.as_ref().map_or(0, Choice::hides);
         let news = match hidden {
-            0 => News::Back,
+            0 => News::Back(Place::Clipboard),
             _ => News::Hidden(hidden),
         };
         self.copied = Some(Copied {
@@ -611,6 +660,7 @@ impl Swapper {
             clean: None,
             found: Some(checked.found),
             choice: checked.choice,
+            stays: None,
         });
         self.say(checked.number, news);
         Ok(())
@@ -623,15 +673,24 @@ impl Swapper {
     }
 
     /// A screenshot that was only saved is the last picture now, if it counts.
-    fn add_saved(&mut self, picture: Arc<Picture>, time: SystemTime, found: Verdict) {
+    fn add_saved(
+        &mut self,
+        picture: Arc<Picture>,
+        time: SystemTime,
+        found: Verdict,
+        is_clean: bool,
+    ) -> Option<u64> {
         if !picture.size().is_some_and(|size| self.counts(size, time)) {
-            return;
+            return None;
         }
         self.forget();
         self.count += 1;
         self.through = self.count;
-        let news = found.as_ref().map(|found| found.len());
-        let news = News::Saved(news.map_err(Clone::clone));
+        let news = match &found {
+            Ok(found) if is_clean => News::Cleaned(found.len()),
+            Ok(found) => News::Saved(Ok(found.len())),
+            Err(why) => News::Saved(Err(why.clone())),
+        };
         self.copied = Some(Copied {
             number: self.count,
             time,
@@ -641,8 +700,34 @@ impl Swapper {
             clean: None,
             found: Some(found),
             choice: None,
+            stays: None,
         });
         self.say(self.count, news);
+        Some(self.count)
+    }
+
+    /// The user chose what's hidden in the file of a picture. If it was only
+    /// saved, nothing shows the original anymore.
+    fn file_is_replaced(&mut self, number: u64, choice: Choice) {
+        if let Some(copied) = self.copied.as_mut().filter(|it| it.number == number) {
+            copied.stays = None;
+            if copied.place == Place::File {
+                let news = News::Cleaned(choice.hides());
+                copied.place = news.place();
+                copied.choice = Some(choice);
+                self.say(number, news);
+            }
+        }
+    }
+
+    /// The file of a picture couldn't be replaced.
+    fn file_stays(&mut self, number: u64, why: String) {
+        let is_hidden =
+            |copied: &&mut Copied| copied.number == number && copied.place == Place::Memory;
+        if let Some(copied) = self.copied.as_mut().filter(is_hidden) {
+            copied.stays = Some(why.clone());
+            self.say(number, News::Stays(why));
+        }
     }
 
     /// Something else was copied, so what's known about the last picture
@@ -878,7 +963,7 @@ mod tests {
         fn last(&self) -> Checked {
             match self.watch.last() {
                 Last::Checked(checked) => checked,
-                Last::Unchecked => panic!("not checked yet"),
+                Last::Unchecked(..) => panic!("not checked yet"),
                 Last::Other => panic!("no picture"),
             }
         }
@@ -1159,7 +1244,7 @@ mod tests {
                 assert_eq!(test.next_news(), News::TakenOff(why.into()));
                 assert_eq!(unsafe { CountClipboardFormats() }, 0);
                 test.watch.bring_back();
-                assert_eq!(test.next_news(), News::Back);
+                assert_eq!(test.next_news(), News::Back(Place::Clipboard));
                 assert!(test.on_clipboard() == Some(picture_of(color)));
                 test.copy_text();
                 assert_eq!(test.next_news(), News::Over);
@@ -1194,7 +1279,7 @@ mod tests {
             assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), took_too_long);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             test.go.send(()).expect("go");
             test.ends_with(3);
             assert!(test.on_clipboard() == Some(picture_of(SLOW)));
@@ -1239,7 +1324,7 @@ mod tests {
             test.copy(&picture_of(PRIVATE));
             assert_eq!(test.next_news(), News::Hidden(3));
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
             // It isn't checked again, but the same picture copied anew is.
             test.ends_with(1);
@@ -1262,7 +1347,7 @@ mod tests {
             assert!(matches!(test.watch.last(), Last::Other));
 
             test.copy(&picture_of(SLOW));
-            assert!(matches!(test.watch.last(), Last::Unchecked));
+            assert!(matches!(test.watch.last(), Last::Unchecked(1, _)));
             test.go.send(()).expect("go");
             assert_eq!(test.next_news(), News::Hidden(3));
             let is_known = |place| {
@@ -1275,7 +1360,7 @@ mod tests {
             };
             is_known(Place::Memory);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             is_known(Place::Clipboard);
 
             // One that's fine is still on the clipboard.
@@ -1320,14 +1405,14 @@ mod tests {
             assert!(test.on_clipboard() == Some(picture_of(90)));
             assert_eq!(test.last().choice, chosen.choice);
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
 
             // Whoever hides nothing has the original.
             test.watch
                 .copy(picture_of(91), choice(&[], 0))
                 .expect("a copy");
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             test.watch.bring_back();
             test.ends_with(1);
             assert!(test.on_clipboard() == Some(picture_of(91)));
@@ -1390,7 +1475,8 @@ mod tests {
             let test = Test::new();
             let seconds = Duration::from_secs;
             let add = |picture: Picture, found| {
-                test.watch.saved(picture.into(), SystemTime::now(), found);
+                let now = SystemTime::now();
+                test.watch.saved(picture.into(), now, found, false)
             };
             let things = || Ok(vec![found(); 2].into());
             let big = || Picture::of(&RgbaImage::new(9, 8)).expect("a picture");
@@ -1400,7 +1486,7 @@ mod tests {
             assert_eq!(test.next_news(), News::Hidden(3));
             let now = SystemTime::now();
             assert!(!test.watch.counts((5, 4), now + seconds(2)));
-            add(picture_of(PRIVATE), things());
+            assert_eq!(add(picture_of(PRIVATE), things()), None);
             test.ends_with(1);
             // Another of the same size
             assert!(test.watch.counts((5, 4), now + seconds(20)));
@@ -1408,7 +1494,7 @@ mod tests {
             assert!(!test.watch.counts((9, 8), now - seconds(20)));
 
             assert!(test.watch.counts((9, 8), now));
-            add(big(), things());
+            assert_eq!(add(big(), things()), Some(2));
             assert_eq!(test.next_news(), News::Over);
             assert_eq!(test.next_news(), News::Saved(Ok(2)));
             let last = test.last();
@@ -1429,7 +1515,7 @@ mod tests {
             assert!(!last.was_copied);
             assert!(test.on_clipboard() == Some(picture_of(90)));
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             assert!(test.last().was_copied);
 
             add(big(), Err("no idea".into()));
@@ -1445,6 +1531,56 @@ mod tests {
             assert_eq!(test.next_news(), News::Hidden(3));
             test.ends_with(2);
             assert_eq!(test.last().number, 4);
+        });
+    }
+
+    #[test]
+    fn a_saved_screenshot_can_be_replaced_and_come_back() {
+        apart(|| {
+            let test = Test::new();
+            let copy = unsafe { GetClipboardSequenceNumber() };
+            let big = Picture::of(&RgbaImage::new(9, 8)).expect("a picture");
+            let things = Ok(vec![found(); 2].into());
+            let saved = test
+                .watch
+                .saved(big.into(), SystemTime::now(), things, true);
+            assert_eq!(saved, Some(1));
+            assert_eq!(test.next_news(), News::Cleaned(2));
+            assert_eq!(test.last().place, Place::Away);
+            for _ in 0..2 {
+                test.watch.bring_back();
+            }
+            assert_eq!(test.next_news(), News::Back(Place::File));
+            assert_eq!(test.last().place, Place::File);
+            // The user wants another one there after all.
+            let choice = Choice::all(&[found()]);
+            for number in [1, 2] {
+                test.watch.replaced(number, choice.clone());
+            }
+            assert_eq!(test.next_news(), News::Cleaned(1));
+            assert_eq!(test.last().choice, Some(choice.clone()));
+            test.ends_with(0);
+            assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
+
+            // One that was copied stays the way it is on the clipboard.
+            test.copy(&picture_of(PRIVATE));
+            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Hidden(3));
+            test.watch.replaced(2, choice.clone());
+            for number in [1, 2] {
+                test.watch.stays(number, "it's open".into());
+            }
+            assert_eq!(test.next_news(), News::Stays("it's open".into()));
+            let last = test.last();
+            assert_eq!((last.place, last.choice), (Place::Memory, None));
+            assert_eq!(last.stays.as_deref(), Some("it's open"));
+            test.watch.replaced(2, choice);
+            assert_eq!(test.last().stays, None);
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
+            test.watch.stays(2, "it's open".into());
+            test.ends_with(1);
+            assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
         });
     }
 
@@ -1487,7 +1623,7 @@ mod tests {
 
             // Once the user has brought it back, it's one like any other.
             test.watch.bring_back();
-            assert_eq!(test.next_news(), News::Back);
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
             test.copy(&picture_of(SLOW));
             assert_eq!(test.next_news(), News::Over);
             test.go.send(()).expect("go");

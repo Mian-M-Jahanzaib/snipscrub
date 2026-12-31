@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use snipscrub_core::detect::WordList;
 use tauri::State;
 
+use crate::replace::Keep;
+
 /// All there is to set. What a file doesn't say is as it is at first.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -18,6 +20,8 @@ pub struct Settings {
     /// Whether a picture with something private in it stays on the clipboard
     /// until the user says what to hide.
     pub ask_first: bool,
+    /// What stays of a saved screenshot with something private in it.
+    pub keep: Keep,
     /// The user's own words and phrases, which are hidden too.
     pub words: Vec<String>,
 }
@@ -51,6 +55,10 @@ impl Store {
 
     pub fn asks_first(&self) -> bool {
         self.now().ask_first
+    }
+
+    pub fn keep(&self) -> Keep {
+        self.now().keep
     }
 
     pub fn words(&self) -> WordList {
@@ -106,6 +114,7 @@ mod tests {
         for ask_first in [true, false] {
             let settings = Settings {
                 ask_first,
+                keep: Keep::Clean,
                 words: vec!["Acme".into(), "Project Falcon".into()],
             };
             store.change(settings.clone()).unwrap();
@@ -117,9 +126,10 @@ mod tests {
         fs::write(&file, r#"{ "words": ["Acme"], "new": 1 }"#).unwrap();
         let store = open().unwrap();
         assert!(!store.asks_first());
+        assert_eq!(store.keep(), Keep::Both);
         assert!(store.words() == WordList::new(["Acme"]));
 
-        for broken in ["", "{", r#"{ "words": 5 }"#] {
+        for broken in ["", "{", r#"{ "words": 5 }"#, r#"{ "keep": "all" }"#] {
             fs::write(&file, broken).unwrap();
             assert!(open().is_err());
         }

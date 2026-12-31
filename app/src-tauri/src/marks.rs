@@ -1,8 +1,9 @@
 //! What's marked in a picture: what was found in it, and what the user wants
 //! hidden.
 
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use snipscrub_core::Rect;
+use snipscrub_core::{Rect, burn};
 
 /// A part of a picture, in whole pixels.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -56,6 +57,13 @@ impl Choice {
     pub fn boxes<'a>(&'a self, found: &'a [Found]) -> impl Iterator<Item = &'a Area> {
         let hidden = self.found.iter().filter_map(|place| found.get(*place));
         hidden.flat_map(|found| &found.boxes).chain(&self.own)
+    }
+
+    /// Paints over all of that in such a picture.
+    pub fn paint(&self, image: &mut RgbaImage, found: &[Found]) {
+        for area in self.boxes(found) {
+            burn::fill(image, &Rect::from(*area));
+        }
     }
 }
 

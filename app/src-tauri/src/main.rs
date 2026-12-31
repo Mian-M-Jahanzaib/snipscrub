@@ -16,11 +16,14 @@ mod check;
 mod clipboard;
 mod elsewhere;
 mod engine;
+mod files;
 mod marks;
 mod names;
 mod notice;
 mod only_copy;
 mod promise;
+mod recycle;
+mod replace;
 mod review;
 mod save;
 mod saved;
@@ -39,6 +42,7 @@ use windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, We
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
+use files::{Files, Rules};
 use only_copy::OnlyCopy;
 use review::{PageNews, Review};
 use settings::Store;
@@ -79,6 +83,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             review::show_saved,
             review::elsewhere,
             review::show_original,
+            review::replace_original,
             settings::settings,
             settings::change_settings,
             notice::notice,
@@ -89,7 +94,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let store = Arc::new(Store::open(folder.join("settings.json"))?);
     app.manage(Arc::clone(&store));
     let tray = Arc::new(Tray::new(app.handle())?);
-    app.manage(watch(app.handle().clone(), store, tray)?);
+    let (watch, files) = watch(app.handle().clone(), store, tray)?;
+    app.manage(watch);
+    app.manage(files);
     let handle = app.handle().clone();
     only_copy.when_another_starts(move || window::open_soon(&handle));
 
@@ -109,15 +116,23 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Starts the watch on the clipboard and the one on saved screenshots, which
-/// tell `tray` and the window.
-fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watch, Box<dyn Error>> {
-    let asking = Arc::clone(&store);
+/// Starts the watch on the clipboard, and what looks after saved screenshots.
+/// They tell `tray` and the window.
+fn watch(
+    app: AppHandle,
+    store: Arc<Store>,
+    tray: Arc<Tray<Wry>>,
+) -> Result<(Watch, Files), Box<dyn Error>> {
+    let (keeping, asking) = (Arc::clone(&store), Arc::clone(&store));
+    let asks_first = move || asking.asks_first();
     let checker = move || {
         let store = Arc::clone(&store);
         check::checker(move || store.words())
     };
+    let (files, waiting) = Files::new(elsewhere::screenshots);
+    let (telling, page) = (files.clone(), app.clone());
     let tell = move |number, news: News| {
+        telling.look();
         // The icon is the main thread's, and the watch can't wait for it.
         let (handle, tray) = (app.clone(), Arc::clone(&tray));
         let _ = app.run_on_main_thread(move || {
@@ -127,15 +142,25 @@ fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watc
             match news {
                 // The window is how the app asks.
                 News::Found(_) | News::Unsure(_) => window::open_soon(&handle),
-                News::Hidden(_) | News::TakenOff(_) | News::Saved(_) => {
-                    notice::open_soon(&handle);
-                }
-                News::Fine | News::Back | News::Over => notice::close(&handle),
+                News::Hidden(_)
+                | News::TakenOff(_)
+                | News::Saved(_)
+                | News::Cleaned(_)
+                | News::Stays(_) => notice::open_soon(&handle),
+                News::Fine | News::Back(_) | News::Over => notice::close(&handle),
             }
         });
     };
-    let asks_first = move || asking.asks_first();
-    let watch = Watch::start(LIMITS, asks_first, checker.clone(), tell)?;
-    saved::start(watch.clone(), checker, LIMITS.check);
-    Ok(watch)
+    let watch = Watch::start(LIMITS, asks_first.clone(), checker.clone(), tell)?;
+    let rules = Rules {
+        keep: Box::new(move || keeping.keep()),
+        asks_first: Box::new(asks_first),
+        tell: Box::new(move || {
+            let _ = page.emit_to(window::NAME, "files", ());
+        }),
+        limit: LIMITS.check,
+    };
+    waiting.start(&files, watch.clone(), checker, rules);
+    saved::start(files.clone());
+    Ok((watch, files))
 }

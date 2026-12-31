@@ -2,7 +2,7 @@
 
 Hides API keys, passwords, emails and other secrets in your screenshots, automatically, before you paste them anywhere. Runs entirely on your PC.
 
-> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps copied ones for clean ones, says so, and lets you change what's covered or undo it. It also tells you about private things in screenshots that are only saved. An installer is still to come. Progress lives in [docs/plan.md](docs/plan.md).
+> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps new ones for clean ones, on the clipboard and in the Screenshots folder, says so, and lets you change what's covered or undo it. An installer is still to come. Progress lives in [docs/plan.md](docs/plan.md).
 
 ## The problem
 
@@ -11,7 +11,7 @@ You screenshot your terminal for a bug report and forget the `.env` file is in v
 ## How it will work
 
 1. Take a screenshot the way you already do: Win+Shift+S, PrtScn, or any other tool.
-2. SnipScrub reads it on your PC, finds secrets and personal info, and swaps your clipboard to a copy with those parts covered.
+2. SnipScrub reads it on your PC, finds secrets and personal info, and swaps your clipboard to a copy with those parts covered. If your tool also saves a file in the Screenshots folder, that's swapped too, and the original goes to a folder of its own.
 3. A small notification lets you review each covered item or undo.
 
 If you paste without looking, what you paste is already covered.

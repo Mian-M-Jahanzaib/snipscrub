@@ -1,13 +1,9 @@
-//! Watches the folder where Windows saves screenshots. Most of them are copied
-//! too, so the watch on the clipboard takes care of them. One that's only saved
-//! is checked here, and the user hears about it if there's something private in
-//! it. The file stays as it is (docs/decisions/0006, 0028).
+//! Watches the folder where Windows saves screenshots, and says which files are
+//! new there (docs/decisions/0028).
 
 use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -19,9 +15,8 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::{HSTRING, Result};
 
-use crate::clipboard::Picture;
 use crate::elsewhere;
-use crate::watch::{Outcome, Watch};
+use crate::files::{File, Files};
 
 /// How long nothing may happen in the folder before a new file is looked at.
 /// Then it's complete, and copied too, if it's going to be.
@@ -31,63 +26,9 @@ const QUIET: Duration = Duration::from_secs(2);
 /// screenshot, and the user can move it.
 const EVERY: Duration = Duration::from_secs(60);
 
-/// How many files are looked at if many come at once.
-const MOST: usize = 10;
-
-/// Starts it. `checker` makes what checks a picture, and a check that takes
-/// longer than `limit` is given up. `watch` is told what's found.
-pub fn start<C>(watch: Watch, checker: impl Fn() -> C + Clone + Send + 'static, limit: Duration)
-where
-    C: FnMut(&Picture, &dyn Fn()) -> Outcome,
-{
-    thread::spawn(move || {
-        follow(elsewhere::screenshots, QUIET, EVERY, |files| {
-            // The user hears about one of them at most.
-            let mut files = files.iter().take(MOST);
-            files.any(|file| look(file, &watch, &checker, limit));
-        });
-    });
-}
-
-/// A new file.
-#[derive(Debug, PartialEq)]
-struct File {
-    made: SystemTime,
-    path: PathBuf,
-}
-
-/// Checks the picture in a file, if it counts. Returns whether there was
-/// something to tell.
-fn look<C>(
-    file: &File,
-    watch: &Watch,
-    checker: &(impl Fn() -> C + Clone + Send + 'static),
-    limit: Duration,
-) -> bool
-where
-    C: FnMut(&Picture, &dyn Fn()) -> Outcome,
-{
-    let counts = |size| watch.counts(size, file.made);
-    if !image::image_dimensions(&file.path).is_ok_and(counts) {
-        return false;
-    }
-    let picture = image::open(&file.path).and_then(|image| Picture::of(&image.into_rgba8()));
-    let Ok(picture) = picture.map(Arc::new) else {
-        return false;
-    };
-    // Its own thread, as one that takes too long can only be left alone.
-    let (done, outcome) = mpsc::channel();
-    let (checker, checked) = (checker.clone(), Arc::clone(&picture));
-    thread::spawn(move || done.send(checker()(&checked, &|| {})));
-    let found = match outcome.recv_timeout(limit) {
-        Ok(Outcome::Clean(_, found)) => Ok(found.into()),
-        Ok(Outcome::Unsure(why)) => Err(why),
-        Ok(Outcome::Fine | Outcome::Private(_)) => return false,
-        Err(RecvTimeoutError::Timeout) => Err("it took too long".into()),
-        Err(RecvTimeoutError::Disconnected) => Err("the check broke off".into()),
-    };
-    watch.saved(picture, file.made, found);
-    true
+/// Starts it. `files` gets the new ones.
+pub fn start(files: Files) {
+    thread::spawn(move || follow(elsewhere::screenshots, QUIET, EVERY, |new| files.add(new)));
 }
 
 /// Gives `tell` the new files in a folder, the newest first, once nothing has
@@ -181,16 +122,10 @@ impl Drop for Changes {
 mod tests {
     use std::fs::FileTimes;
     use std::os::windows::fs::FileTimesExt;
-    use std::sync::Mutex;
+    use std::sync::mpsc;
     use std::{env, process};
 
-    use image::{Rgba, RgbaImage};
-
     use super::*;
-    use crate::apart::apart;
-    use crate::clipboard::Open;
-    use crate::marks::Found;
-    use crate::watch::{LIMITS, News, hidden_window};
 
     /// A folder that's gone when the test is over.
     struct Folder(PathBuf);
@@ -296,74 +231,5 @@ mod tests {
             assert_eq!(next(), (vec![name.to_owned()], vec![3]));
         }
         assert!(told.try_recv().is_err());
-    }
-
-    #[test]
-    fn what_is_private_in_a_file_is_told() {
-        apart(|| {
-            // Another test may have left a picture there.
-            Open::by(hidden_window().unwrap()).clear().unwrap();
-            let (tell, news) = mpsc::channel();
-            let tell = Mutex::new(tell);
-            let tell = move |_, news| tell.lock().unwrap().send(news).unwrap();
-            let never = || |_: &Picture, _: &dyn Fn()| Outcome::Fine;
-            let watch = Watch::start(LIMITS, || false, never, tell).unwrap();
-
-            // What the checker makes of a picture is up to its color.
-            let checker = || {
-                |picture: &Picture, _: &dyn Fn()| {
-                    let found = Found {
-                        name: "Password".into(),
-                        boxes: vec![],
-                    };
-                    match picture.image().unwrap().get_pixel(0, 0)[0] {
-                        0 => Outcome::Fine,
-                        1 => Outcome::Clean(Picture::raw(vec![]).into(), vec![found; 2]),
-                        2 => Outcome::Unsure("no idea".into()),
-                        3 => panic!("this is meant to happen"),
-                        _ => {
-                            thread::sleep(Duration::from_secs(20));
-                            Outcome::Fine
-                        }
-                    }
-                }
-            };
-            let folder = Folder::new("look");
-            let look = |name: &str, made| {
-                let path = folder.0.join(name);
-                look(
-                    &File { made, path },
-                    &watch,
-                    &checker,
-                    Duration::from_secs(2),
-                )
-            };
-            for color in 0..=4 {
-                let image = RgbaImage::from_pixel(5, 4, Rgba([color, 0, 0, 255]));
-                image.save(folder.0.join(format!("{color}.png"))).unwrap();
-            }
-            fs::write(folder.0.join("half.png"), b"\x89PNG").unwrap();
-            fs::write(folder.0.join("notes.txt"), b"nothing").unwrap();
-
-            let now = SystemTime::now();
-            for quiet in ["half.png", "notes.txt", "none.png", "0.png"] {
-                assert!(!look(quiet, now), "{quiet}");
-            }
-            // It was made before the last picture was copied.
-            assert!(!look("1.png", now - Duration::from_secs(60)));
-            let next = || news.recv_timeout(Duration::from_secs(10)).unwrap();
-            assert!(look("1.png", now));
-            assert_eq!(next(), News::Saved(Ok(2)));
-            for (name, why) in [
-                ("2.png", "no idea"),
-                ("3.png", "the check broke off"),
-                ("4.png", "it took too long"),
-            ] {
-                assert!(look(name, now));
-                assert_eq!(next(), News::Over);
-                assert_eq!(next(), News::Saved(Err(why.into())));
-            }
-            assert!(news.try_recv().is_err());
-        });
     }
 }

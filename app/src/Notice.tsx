@@ -23,11 +23,7 @@ export default function Notice() {
     >
       <div role="alert">
         <h1>{title(notice)}</h1>
-        <p>
-          {notice.trouble
-            ? `SnipScrub couldn't check it. ${sentence(notice.trouble)}`
-            : [...new Set(notice.names)].join(", ")}
-        </p>
+        <p>{text(notice)}</p>
       </div>
       <button className="main" onClick={() => reply("review")}>
         Review
@@ -41,9 +37,16 @@ export default function Notice() {
   );
 }
 
-function title({ names, trouble, saved }: NoticeText): string {
+function title({ names, trouble, saved, stays }: NoticeText): string {
+  if (stays) return `The saved screenshot still shows ${things(names.length)}`;
   if (saved && trouble) return "Check your saved screenshot yourself";
   if (saved) return `${things(names.length, "private thing")} in a saved screenshot`;
   if (trouble) return "Picture taken off the clipboard";
   return `SnipScrub hid ${things(names.length)}`;
+}
+
+function text({ names, trouble, stays }: NoticeText): string {
+  if (stays) return `SnipScrub couldn't replace it: ${stays}.`;
+  if (trouble) return `SnipScrub couldn't check it. ${sentence(trouble)}`;
+  return [...new Set(names)].join(", ");
 }

@@ -28,9 +28,10 @@ export interface Choice {
 
 /**
  * Where the original of a picture is. If that's the app's memory, it was taken
- * off the clipboard, and if it's a file, it was only saved and never copied.
+ * off the clipboard. If it's a file, it was only saved and never copied, and
+ * then it's away once a clean one has the file's place.
  */
-export type Place = "clipboard" | "memory" | "file";
+export type Place = "clipboard" | "memory" | "file" | "away";
 
 export interface Picture {
   kind: "checked";
@@ -58,9 +59,9 @@ export const pixels = (number: number, hidden: Choice, areas: Area[]) =>
 export const copyPicture = (number: number, hidden: Choice) =>
   invoke<void>("copy_picture", { number, hidden });
 
-/** Returns the name of the new file. */
+/** Returns the name of the file, and the folder it's in. */
 export const savePicture = (number: number, hidden: Choice) =>
-  invoke<string>("save_picture", { number, hidden });
+  invoke<{ name: string; folder: string }>("save_picture", { number, hidden });
 
 export const showSaved = () => invoke<void>("show_saved");
 
@@ -70,9 +71,12 @@ export interface Places {
   history: boolean;
   /** and goes to the user's other devices. */
   synced: boolean;
-  /** It's in the folder for screenshots, */
-  saved: boolean;
-  /** and OneDrive uploads that. */
+  /**
+   * It's a file: where Windows saved it, in the folder for originals, or in the
+   * Recycle Bin. In the last two cases, a clean one has its place.
+   */
+  file: "screenshots" | "originals" | "bin" | null;
+  /** OneDrive uploads that. */
   uploaded: boolean;
 }
 
@@ -80,9 +84,20 @@ export const elsewhere = (number: number) => invoke<Places>("elsewhere", { numbe
 
 export const showOriginal = (number: number) => invoke<void>("show_original", { number });
 
+/** Puts the picture with `hidden` painted over in the place of its file. */
+export const replaceOriginal = (number: number, hidden: Choice) =>
+  invoke<void>("replace_original", { number, hidden });
+
+/** Calls `look` when the file of the last picture has changed. */
+export const onFiles = (look: () => void) => listen("files", look);
+
+/** What stays of a saved screenshot: a clean one, the original, or both. */
+export type Keep = "both" | "clean" | "original";
+
 export interface Settings {
   /** Whether nothing is hidden before the user says so. */
   askFirst: boolean;
+  keep: Keep;
   /** The user's own words to hide. */
   words: string[];
 }
@@ -98,8 +113,10 @@ export interface NoticeText {
   names: string[];
   /** Why nobody knows what's private in it. */
   trouble: string | null;
-  /** Whether it was only saved, so nothing was hidden. */
+  /** Whether it was only saved, and nothing is hidden yet. */
   saved: boolean;
+  /** Why the file where it was saved still shows everything. */
+  stays: string | null;
   /** How long it stays. */
   seconds: number;
 }

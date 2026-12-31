@@ -13,7 +13,8 @@ param(
     [int]$Seconds = 20,
     # Also does what would get in the way of somebody who works on this PC: copies
     # pictures with a password on them, saves one in the Screenshots folder for a
-    # moment, and clicks on the notice with the mouse. `npm run check -- -All`
+    # moment, takes a screenshot of everything, and clicks on the notice with the
+    # mouse. `npm run check -- -All`
     [switch]$All
 )
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,7 @@ public static class Native {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] static extern string SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid folder, uint flags, IntPtr token);
 
     // A process's visible windows, or all of them, as "handle|class|title".
@@ -77,6 +79,13 @@ public static class Native {
         SetCursorPos((int)x, (int)y);
         mouse_event(2 /* down */, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4 /* up */, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    // Presses keys together.
+    public static void Press(byte[] keys) {
+        foreach (var key in keys) keybd_event(key, 0, 0, UIntPtr.Zero);
+        Array.Reverse(keys);
+        foreach (var key in keys) keybd_event(key, 0, 2 /* up */, UIntPtr.Zero);
     }
 
     public static string[] MenuItems(IntPtr menuWindow) {
@@ -167,6 +176,11 @@ function Get-Pixels($picture) {
     [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash($stream.ToArray()))
 }
 function Get-Copied { Get-Pixels ([Windows.Forms.Clipboard]::GetImage()) }
+# The same for a file, or nothing if it isn't there. It's only open for a moment.
+function Get-Saved($file) {
+    try { $content = [IO.File]::ReadAllBytes($file) } catch { return }
+    Get-Pixels ([Drawing.Image]::FromStream([IO.MemoryStream]::new($content)))
+}
 function Click-Notice($button) {
     $place = (Find-Text (Get-Notice) "^$button$").Current.BoundingRectangle
     [Native]::Click($place.X + $place.Width / 2, $place.Y + $place.Height / 2)
@@ -200,22 +214,61 @@ function Test-Copying {
     [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
     [void](Wait-Until { -not (Get-AppWindow) })
 }
+# Where the app moves the original of a saved screenshot.
+function Get-OriginalPath($file) { Join-Path (Split-Path $file) "Originals\$(Split-Path $file -Leaf)" }
+function Remove-Saved($file) {
+    $original = Get-OriginalPath $file
+    Remove-Item $file, $original -ErrorAction SilentlyContinue
+    $folder = Split-Path $original
+    if ((Test-Path $folder) -and -not (Get-ChildItem $folder -Force)) { Remove-Item $folder }
+}
 function Test-Saving {
     $file = Join-Path ([Native]::ScreenshotsFolder()) 'snipscrub-check.png'
     # Of another size than the ones that were copied: otherwise it's one of those.
-    (New-Picture ('teapot' + '-1984-' + 'Marble') 700).Save($file)
+    $picture = New-Picture ('teapot' + '-1984-' + 'Marble') 700
+    $picture.Save($file)
     try {
-        $title = '^1 private thing in a saved screenshot$'
+        $title = '^SnipScrub hid 1 thing$'
         $text = Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ $title } } 20
-        Assert-That $text 'a notice tells about a password in a saved screenshot'
-        Assert-That (-not (Find-Text (Get-Notice) '^Undo$')) 'and has nothing to undo'
-        Click-Notice 'Review'
-        $window = Wait-Until { Get-AppWindow } 20
-        Assert-That (Wait-Until { Find-Text $window '^Hide 1 thing\?$' } 20) 'Review shows it'
-        [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
-        [void](Wait-Until { -not (Get-AppWindow) })
+        Assert-That $text 'a notice says that a password in a saved screenshot was hidden'
+        $clean = Get-Saved $file
+        Assert-That ($clean -and $clean -ne (Get-Pixels $picture)) 'the file is a clean one'
+        $original = Get-Saved (Get-OriginalPath $file)
+        Assert-That ($original -eq (Get-Pixels $picture)) 'the original is in a folder of its own'
+        Click-Notice 'Undo'
+        Assert-That (Wait-Until { (Get-Saved $file) -eq (Get-Pixels $picture) }) 'Undo brings it back'
+        Assert-That (-not (Test-Path (Get-OriginalPath $file))) 'and leaves no second one'
     } finally {
-        Remove-Item $file
+        Remove-Saved $file
+    }
+}
+# Win+PrtScn copies a screenshot of everything and saves it too. The file should
+# always show what the clipboard shows.
+function Test-Keys {
+    $window = New-Object Windows.Forms.Form -Property @{ Text = 'Notes'; TopMost = $true; AutoSize = $true }
+    $picture = New-Object Windows.Forms.PictureBox -Property @{ SizeMode = 'AutoSize' }
+    $picture.Image = New-Picture ('saddle' + '-2358-' + 'Basalt')
+    $window.Controls.Add($picture)
+    $window.Show()
+    [Windows.Forms.Application]::DoEvents()
+    $folder = [Native]::ScreenshotsFolder()
+    $before = @(Get-ChildItem $folder -File | ForEach-Object Name)
+    $new = { Get-ChildItem $folder -File | Where-Object { $before -notcontains $_.Name } }
+    [Native]::Press(@(0x5B, 0x2C))
+    $file = Wait-Until { (& $new).FullName }
+    Assert-That $file 'Win+PrtScn saves a screenshot'
+    try {
+        $original = Wait-Until { Get-Saved (Get-OriginalPath $file) } 20
+        Assert-That $original 'its original moves to a folder of its own'
+        $clean = Get-Copied
+        Assert-That ($clean -and $clean -ne $original) 'the clean picture is on the clipboard'
+        Assert-That (Wait-Until { (Get-Saved $file) -eq $clean }) 'and in the file'
+        Click-Notice 'Undo'
+        Assert-That (Wait-Until { (Get-Copied) -eq $original }) 'Undo brings the original back'
+        Assert-That (Wait-Until { (Get-Saved $file) -eq $original }) 'in the file too'
+    } finally {
+        $window.Close()
+        Remove-Saved $file
     }
 }
 
@@ -272,6 +325,7 @@ try {
     if ($All) {
         Test-Copying
         Test-Saving
+        Test-Keys
     }
 
     Send-IconClick 0x0202

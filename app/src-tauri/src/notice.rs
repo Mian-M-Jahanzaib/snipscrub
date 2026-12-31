@@ -33,9 +33,11 @@ pub struct Notice {
     names: Vec<String>,
     /// Why nobody knows what's private in it.
     trouble: Option<String>,
-    /// Whether it was only saved. Then nothing was hidden, and there's nothing
+    /// Whether it was only saved, and is still as it was. Then there's nothing
     /// to undo.
     saved: bool,
+    /// Why the file where it was saved still shows everything.
+    stays: Option<String>,
     seconds: u32,
 }
 
@@ -133,6 +135,7 @@ impl Notice {
             names: found.iter().map(|found| found.name.clone()).collect(),
             trouble: picture.found.as_ref().err().cloned(),
             saved: picture.place == Place::File,
+            stays: picture.stays.clone(),
             seconds: SECONDS.max(message_duration()),
         })
     }
@@ -217,9 +220,10 @@ mod tests {
                 time: SystemTime::now(),
                 original: Arc::new(Picture::of(&RgbaImage::new(1, 1)).unwrap()),
                 place,
-                was_copied: place != Place::File,
+                was_copied: matches!(place, Place::Clipboard | Place::Memory),
                 found,
                 choice: None,
+                stays: None,
             })
         };
         let thing = |name: &str| Found {
@@ -228,7 +232,11 @@ mod tests {
         };
         let things = [thing("Password"), thing("Email address"), thing("Password")];
 
-        for (place, saved) in [(Place::Memory, false), (Place::File, true)] {
+        for (place, saved) in [
+            (Place::Memory, false),
+            (Place::File, true),
+            (Place::Away, false),
+        ] {
             let notice = Notice::about(&last(place, Ok(things.clone().into()))).unwrap();
             assert_eq!(notice.names, ["Password", "Email address", "Password"]);
             assert_eq!(notice.trouble, None);
@@ -244,7 +252,7 @@ mod tests {
             last(Place::Clipboard, Ok(things.into())),
             last(Place::Clipboard, Ok([].into())),
             last(Place::Clipboard, Err("no idea".into())),
-            Last::Unchecked,
+            Last::Unchecked(1, Arc::new(Picture::raw(vec![]))),
             Last::Other,
         ] {
             assert_eq!(Notice::about(&quiet), None);

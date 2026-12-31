@@ -67,6 +67,7 @@ status: in progress
 - [x] Clipboard listener: a copied picture with something private in it is swapped for a clean one, and the tray menu brings the original back ([0021](decisions/0021-copied-pictures-are-swapped.md), [0029](decisions/0029-other-programs-finish-copying-first.md))
 - [x] A notification with Review and Undo ([0003](decisions/0003-auto-hide-by-default.md), [0027](decisions/0027-the-notice-is-a-window-of-its-own.md))
 - [x] Screenshots-folder watcher: one that's only saved, and not copied, is checked too ([0028](decisions/0028-saved-screenshots-are-checked-too.md))
+- [x] A saved screenshot is replaced with the clean one, and the user chooses what becomes of the original ([0032](decisions/0032-a-saved-screenshot-shows-what-the-clipboard-shows.md))
 - [x] Review window (React): a toggle per item, draw your own box, copy or save ([0022](decisions/0022-the-window-only-gets-painted-pixels.md))
 - [x] Keep the web view's crash reports on the PC and delete them, before the review window shows a screenshot ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
 - [x] Only one copy of the app runs at a time: starting it again opens the window of the first
@@ -81,10 +82,9 @@ Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys):
 
 ## M4 - v0.1 release (weeks 11-12)
 
-status: not started
+status: in progress
 
 - [ ] Start with Windows, with a switch for it in the settings
-- [ ] A button that replaces the saved original with the clean picture, once the user says so (changes [0006](decisions/0006-warn-about-original-copies.md))
 - [ ] Installer, plus an application for free open-source code signing (SignPath Foundation)
 - [ ] Ship Microsoft's `onnxruntime.dll` next to the program, with its MIT license in the notices ([0009](decisions/0009-line-model-for-code-text.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)

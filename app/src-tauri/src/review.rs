@@ -5,7 +5,7 @@
 //! already, so it shows just what will be copied, and nothing that's hidden
 //! gets into the web view (docs/decisions/0022).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use image::{RgbaImage, imageops};
@@ -15,8 +15,10 @@ use tauri::ipc::Response;
 use tauri::{AppHandle, State};
 
 use crate::clipboard::Picture;
-use crate::elsewhere::{self, Elsewhere};
+use crate::elsewhere::Elsewhere;
+use crate::files::Files;
 use crate::marks::{Area, Choice, Found};
+use crate::replace::Original;
 use crate::save;
 use crate::watch::{Checked, Last, Place, Watch};
 
@@ -70,7 +72,7 @@ pub struct PageNews {
 pub fn last_picture(watch: State<Watch>, review: State<Review>) -> Answer<LastPicture> {
     let picture = match watch.last() {
         Last::Other => return Ok(LastPicture::None),
-        Last::Unchecked => return Ok(LastPicture::Unchecked),
+        Last::Unchecked(..) => return Ok(LastPicture::Unchecked),
         Last::Checked(picture) => picture,
     };
     let image = picture.original.image().map_err(to_text)?;
@@ -117,20 +119,45 @@ pub fn copy_picture(
     watch.copy(picture, checked).map_err(to_text)
 }
 
-/// Saves the picture with `hidden` painted over, and returns the file's name.
+/// What the page says about a file that was saved.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct SavedAs {
+    name: String,
+    /// The last two folders of its path.
+    folder: PathBuf,
+}
+
+impl SavedAs {
+    fn of(file: &Path) -> Self {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let folder = file.parent().unwrap_or(file);
+        let before = folder.parent().and_then(Path::file_name);
+        Self {
+            name: name.into_owned(),
+            folder: before.into_iter().chain(folder.file_name()).collect(),
+        }
+    }
+}
+
+/// Saves the picture with `hidden` painted over. If there's a clean one in the
+/// Screenshots folder, or should be, it's that one.
 #[tauri::command(async)]
 pub fn save_picture(
     app: AppHandle,
+    files: State<Files>,
     review: State<Review>,
     number: u64,
     hidden: Choice,
-) -> Answer<String> {
+) -> Answer<SavedAs> {
     let png = review.shown(number)?.to_save(&hidden)?;
-    let file = save::save(&app, &png).map_err(to_text)?;
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let name = name.into_owned();
+    let file = match files.put(number, hidden, false) {
+        Ok(Some(file)) => file,
+        // The user gets a clean one in any case.
+        Ok(None) | Err(_) => save::save(&app, &png).map_err(to_text)?,
+    };
+    let saved = SavedAs::of(&file);
     *lock(&review.saved) = Some(file);
-    Ok(name)
+    Ok(saved)
 }
 
 /// Opens the folder of the picture that was saved last.
@@ -142,21 +169,35 @@ pub fn show_saved(review: State<Review>) -> Answer<()> {
 
 /// Where the original of this picture may be, besides the clipboard.
 #[tauri::command(async)]
-pub fn elsewhere(review: State<Review>, number: u64) -> Answer<Elsewhere> {
+pub fn elsewhere(files: State<Files>, review: State<Review>, number: u64) -> Answer<Elsewhere> {
     let shown = review.shown(number)?;
-    Ok(Elsewhere::look(
-        shown.image.dimensions(),
-        shown.picture.time,
-        shown.picture.was_copied,
-    ))
+    let original = shown.original(&files);
+    Ok(Elsewhere::look(original.as_ref(), shown.picture.was_copied))
 }
 
-/// Opens the folder where Windows saved the original of this picture.
+/// Opens the folder where the original of this picture is.
 #[tauri::command(async)]
-pub fn show_original(review: State<Review>, number: u64) -> Answer<()> {
-    let shown = review.shown(number)?;
-    let file = elsewhere::file(shown.image.dimensions(), shown.picture.time);
-    save::show(&file.ok_or("it isn't there anymore")?).map_err(to_text)
+pub fn show_original(files: State<Files>, review: State<Review>, number: u64) -> Answer<()> {
+    match review.shown(number)?.original(&files) {
+        Some(Original::Here(file) | Original::Folder(file)) => save::show(&file),
+        Some(Original::Bin) => save::show_bin(),
+        None => return Err("it isn't there anymore".into()),
+    }
+    .map_err(to_text)
+}
+
+/// Puts the picture with `hidden` painted over in the place of the original
+/// that Windows saved.
+#[tauri::command(async)]
+pub fn replace_original(
+    files: State<Files>,
+    review: State<Review>,
+    number: u64,
+    hidden: Choice,
+) -> Answer<()> {
+    review.shown(number)?;
+    let file = files.put(number, hidden, true)?;
+    file.map(|_| ()).ok_or("it isn't there anymore".into())
 }
 
 impl Review {
@@ -194,10 +235,14 @@ impl Shown {
     /// The whole picture with `hidden` painted over.
     fn painted(&self, hidden: &Choice) -> RgbaImage {
         let mut image = self.image.clone();
-        for area in hidden.boxes(self.found()) {
-            burn::fill(&mut image, &Rect::from(*area));
-        }
+        hidden.paint(&mut image, self.found());
         image
+    }
+
+    /// Where the file of the original is.
+    fn original(&self, files: &Files) -> Option<Original> {
+        let (number, time) = (self.picture.number, self.picture.time);
+        files.original(number, self.image.dimensions(), time)
     }
 
     /// What may be saved. An original never is, whatever the page asks for.
@@ -280,6 +325,7 @@ mod tests {
                 was_copied: true,
                 found: Ok(found.into()),
                 choice: None,
+                stays: None,
             },
             image,
         }
@@ -323,6 +369,17 @@ mod tests {
             let saved = image::load_from_memory(&png).unwrap().into_rgba8();
             assert!(saved == shown.painted(&hidden));
         }
+    }
+
+    #[test]
+    fn the_page_says_where_a_file_is() {
+        let saved = SavedAs::of(Path::new(r"C:\Users\dana\Pictures\Screenshots\a b.png"));
+        let (name, folder) = ("a b.png".into(), r"Pictures\Screenshots".into());
+        assert_eq!(saved, SavedAs { name, folder });
+        assert_eq!(
+            SavedAs::of(Path::new(r"D:\Shots\a.png")).folder,
+            Path::new("Shots")
+        );
     }
 
     #[test]

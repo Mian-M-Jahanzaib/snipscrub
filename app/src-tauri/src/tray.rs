@@ -4,7 +4,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::watch::{News, Watch};
+use crate::watch::{News, Place, Watch};
 use crate::window;
 
 /// What Tauri knows the icon by.
@@ -66,8 +66,8 @@ impl<R: Runtime> Tray<R> {
 
     pub fn show(&self, news: &News) {
         let _ = self.icon.set_tooltip(Some(tooltip(news)));
-        let is_kept = matches!(news, News::Hidden(_) | News::TakenOff(_));
-        let _ = self.bring_back.set_enabled(is_kept);
+        let is_away = matches!(news.place(), Place::Memory | Place::Away) && *news != News::Over;
+        let _ = self.bring_back.set_enabled(is_away);
     }
 }
 
@@ -81,8 +81,13 @@ pub fn window<R: Runtime>(app: &AppHandle<R>) -> window::Result<isize> {
 /// What the icon says when the mouse is over it.
 fn tooltip(news: &News) -> String {
     let text = match news {
-        News::Hidden(1) => "SnipScrub hid 1 thing in the last screenshot".into(),
-        News::Hidden(count) => format!("SnipScrub hid {count} things in the last screenshot"),
+        News::Hidden(1) | News::Cleaned(1) => "SnipScrub hid 1 thing in the last screenshot".into(),
+        News::Hidden(count) | News::Cleaned(count) => {
+            format!("SnipScrub hid {count} things in the last screenshot")
+        }
+        News::Stays(why) => {
+            format!("SnipScrub couldn't replace the last screenshot that was saved: {why}")
+        }
         News::TakenOff(why) => {
             format!("SnipScrub couldn't check the last picture, so it's off the clipboard: {why}")
         }
@@ -96,7 +101,7 @@ fn tooltip(news: &News) -> String {
             format!("SnipScrub couldn't check the last picture: {why}")
         }
         News::Fine => "SnipScrub found nothing private in the last screenshot".into(),
-        News::Back | News::Over => "SnipScrub".into(),
+        News::Back(_) | News::Over => "SnipScrub".into(),
     };
     text.chars().take(TOOLTIP).collect()
 }
