@@ -4,15 +4,28 @@
 //! they stay. The tokens of chat bots have no prefix, but parts of a known
 //! length.
 
-use super::formats::{FORMATS, Format};
+use std::ops::Range;
+
+use super::formats::{FORMATS, Format, LENGTHS};
 use super::{Match, SOFT, Text};
 
+/// The rule for JSON web tokens.
+pub(super) const WEB_TOKEN: &str = "jwt";
 /// Words before a key that the OCR reads without the space: `key issk-...`.
-const WORDS_BEFORE: &[&str] = &["is", "key", "token", "secret", "to", "with", "use"];
+const WORDS_BEFORE: &[&str] = &[
+    "is", "key", "token", "secret", "bearer", "to", "with", "use",
+];
 
 /// Kinds of keys on a security key, as SSH names them:
 /// `sk-ssh-ed25519-cert-v01@openssh.com`.
 const ALGORITHMS: &[&str] = &["sk-ssh-", "sk-ecdsa-"];
+
+/// How long the signature of a JSON web token is: of 32, 48 or 64 bytes with
+/// a shared secret, 64, 96 or 132 on a curve, and 256 or 512 with RSA.
+const SIGNATURES: &[usize] = &[43, 64, 86, 128, 176, 342, 683];
+
+/// At most this many `_` of a key are looked for where a space was read.
+const LOST: usize = 2;
 
 /// After a prefix without a sign, a key this long has a digit in it, and a
 /// name in code often has none: `cio` starts one, and `Close...` looks alike.
@@ -68,7 +81,7 @@ fn key_at(text: &Text, at: usize) -> Option<(&'static str, usize)> {
             let sign = text
                 .string(at..start)
                 .contains(|c: char| !c.is_alphanumeric());
-            let key = digit || sign || len < LONG;
+            let key = digit || (sign || len < LONG) && !body.contains(' ');
             (whole && key && !filled_in(&body)).then_some((format.rule, end))
         })
     });
@@ -93,7 +106,7 @@ fn bot_token(c: &[char], at: usize) -> Option<usize> {
         let len = rest.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
         from + len.count()
     };
-    let random = |range: std::ops::Range<usize>| {
+    let random = |range: Range<usize>| {
         let has = |kind: fn(&char) -> bool| c[range.clone()].iter().any(kind);
         has(char::is_ascii_digit) && has(char::is_ascii_lowercase) && has(char::is_ascii_uppercase)
     };
@@ -166,28 +179,42 @@ pub(super) fn look_alike(c: char) -> char {
     }
 }
 
+/// Whether `value`, a JSON web token, is one down to its last letter: three
+/// parts, the last as long as a signature. The OCR may have lost a letter.
+pub(super) fn is_whole_token(value: &str) -> bool {
+    let parts: Vec<usize> = value.split('.').map(str::len).collect();
+    let signature = |len: usize| SIGNATURES.iter().any(|known| known.abs_diff(len) <= 1);
+    parts.len() == 3 && signature(parts[2])
+}
+
+/// How many characters the start of a key in `range` still lacks, if keys
+/// like it always have the same number (see `LENGTHS`).
+pub(super) fn missing(text: &Text, range: &Range<usize>) -> Option<usize> {
+    LENGTHS.iter().find_map(|(prefix, len)| {
+        let start = prefix_end(text, range.start, prefix).filter(|start| *start <= range.end)?;
+        len.checked_sub(text.string(start..range.end).len())
+    })
+}
+
 /// Where the run of a key's characters starting at `from` ends. The run
 /// goes on across a soft space unless an ordinary word follows it, over a
-/// stray thin letter, and across one space where OCR lost a `_` if the key
+/// stray thin letter, and across a space where OCR lost a `_` if the key
 /// would be too short without what follows. A key doesn't end with `.`; a
 /// sentence does.
 fn body_end(text: &Text, from: usize, format: &Format) -> usize {
     let chars = &text.chars;
     let mut k = from;
-    let mut lost_underscore = false;
     while let Some(&c) = chars.get(k) {
         let more = c.is_ascii_alphanumeric()
             || format.extra.contains(c)
             || (c == SOFT && !word_at(chars, k + 1))
             || text.stray.contains(&k);
         let lost = c == ' '
-            && !lost_underscore
             && format.extra.contains('_')
+            && chars[from..k].iter().filter(|&&c| c == ' ').count() < LOST
             && chars[from..k].iter().filter(|&&c| c != SOFT).count() < format.min
             && code_at(chars, k + 1, format.extra);
-        if lost {
-            lost_underscore = true;
-        } else if !more {
+        if !more && !lost {
             break;
         }
         k += 1;
@@ -216,14 +243,16 @@ pub(super) fn word_at(chars: &[char], k: usize) -> bool {
         && piece[1..].iter().all(char::is_ascii_lowercase)
 }
 
-/// Whether the text from `k` to the next space looks like more of a key:
-/// it starts with one of the key's signs, or mixes letters and digits.
+/// Whether the text from `k` to the next space looks like more of a key: it
+/// starts with one of the key's signs, or mixes letters and digits, or small
+/// letters and capitals.
 fn code_at(chars: &[char], k: usize, extra: &str) -> bool {
     let piece = piece(chars, k);
     let starts_with_sign = piece.first().is_some_and(|&c| extra.contains(c));
     let mixed =
         piece.iter().any(char::is_ascii_digit) && piece.iter().any(char::is_ascii_alphabetic);
-    starts_with_sign || mixed
+    let hump = |c: &[char]| c[0].is_ascii_lowercase() && c[1].is_ascii_uppercase();
+    starts_with_sign || mixed || piece.windows(2).any(hump)
 }
 
 #[cfg(test)]
@@ -284,6 +313,10 @@ mod tests {
                 format!("{}.{}.{}", key("eyJ", 33), key("eyJ", 20), key("", 43)),
             ),
             ("ssh-fingerprint", key("SHA256:", 43)),
+            (
+                "session-cookie",
+                format!("{}.{}%2B{}", key("s%3A", 32), key("", 20), key("", 20)),
+            ),
             ("aws-session-token", key("IQoJb3JpZ2luX2Vj", 300)),
             ("google-oauth", key("GOCSPX-", 28)),
             ("google-oauth", key("ya29.", 200)),
@@ -403,13 +436,25 @@ mod tests {
             keys(&[a.as_str(), b.as_str()]),
             vec![("google-api-key", format!("{a} {b}"))]
         );
+        let (a, b, c) = (key("glpat-", 4), "caXbtW", key("", 8));
+        assert_eq!(
+            keys(&[a.as_str(), b, c.as_str()]),
+            vec![("gitlab-token", format!("{a} {b} {c}"))]
+        );
         // Not when the key is whole without what follows, nor across a word.
-        let whole = key("AIza", 35);
+        let (whole, b) = (key("AIza", 35), key("", 18));
         assert_eq!(
             keys(&[whole.as_str(), b.as_str()]),
             vec![("google-api-key", whole.clone())]
         );
         assert_eq!(keys(&["AIza", "is", "how", "they", "start"]), vec![]);
+        assert_eq!(keys(&["giftAnswerNum", "MoreMsg"]), vec![]);
+        assert_eq!(
+            keys(&[
+                "A12A", "135AF", "A13A", "135B0", "A13B", "135B6", "A13E", "135B7"
+            ]),
+            vec![]
+        );
     }
 
     #[test]
@@ -433,7 +478,7 @@ mod tests {
     #[test]
     fn finds_keys_stuck_to_the_word_before() {
         let value = key("sk-proj-", 48);
-        for word in ["is", "Key"] {
+        for word in ["is", "Key", "Bearer"] {
             let glued = format!("{word}{value}");
             assert_eq!(
                 keys(&["the", glued.as_str(), "now"]),
@@ -451,6 +496,7 @@ mod tests {
         let digest = format!("sha256:{}", "3b4f".repeat(16));
         let too_short = key("ghp_", 12);
         let inside_a_word = key("risk-", 30);
+        let cache = format!("node-cache-x64-npm-{}", "3b4f".repeat(16));
         let filled_in = format!("ghp_{}", "x".repeat(36));
         let some_filled_in = format!("xoxb-{}-{}", "X".repeat(12), "X".repeat(12));
         let commit = "7604ef17282a880005dced762a63989d3a6fbec0";
@@ -463,6 +509,7 @@ mod tests {
             ["sk-ecdsa-sha2-nistp256@openssh.com"],
             [too_short.as_str()],
             [inside_a_word.as_str()],
+            [cache.as_str()],
             [filled_in.as_str()],
             [some_filled_in.as_str()],
             ["secretManagerClientConfigurationBuilderFactory"],

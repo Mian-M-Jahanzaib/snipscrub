@@ -3,6 +3,34 @@
 //! describe them. What isn't secret by itself, such as a publishable key
 //! (`pk_live_`) or an account's id (`AC...`), is left out.
 
+use super::keys::WEB_TOKEN;
+
+/// How many characters the keys have after the prefix that always have the
+/// same number, to tell whether one goes on in the next row.
+pub(super) const LENGTHS: &[(&str, usize)] = &[
+    ("AKIA", 16),
+    ("ASIA", 16),
+    ("AIza", 35),
+    ("GOCSPX-", 28),
+    ("dop_v1_", 64),
+    ("doo_v1_", 64),
+    ("dor_v1_", 64),
+    ("sbp_", 40),
+    ("ghp_", 36),
+    ("gho_", 36),
+    ("ghu_", 36),
+    ("ghr_", 36),
+    ("github_pat_", 82),
+    ("npm_", 36),
+    ("shpat_", 32),
+    ("shpss_", 32),
+    ("shpca_", 32),
+    ("shppa_", 32),
+    ("SG.", 66),
+    ("lin_api_", 40),
+    ("hf_", 34),
+];
+
 pub(super) struct Format {
     pub rule: &'static str,
     /// Any of these starts the key, matched loosely (see `keys::prefix_end`).
@@ -65,7 +93,7 @@ pub(super) const FORMATS: &[Format] = &[
     ], "_-.", 16, ANY),
     format("atlassian-token", &["ATATT3", "ATCTT3"], "_-=", 40, ANY),
     format("atlassian-token", &["ATBB"], "", 28, 44),
-    format("npm-token", &["npm_"], "", 30, ANY),
+    format("npm-token", &["npm_"], "", 30, 44),
     format("pypi-token", &["pypi-AgE"], "_-", 50, ANY),
     format("rubygems-key", &["rubygems_"], "", 40, ANY),
     format("crates-io-token", &["cio"], "", 30, 34),
@@ -122,12 +150,14 @@ pub(super) const FORMATS: &[Format] = &[
     format("dropbox-token", &["sl."], "_-.", 100, ANY),
 
     // Many services
+    // A cookie that Node's Express signed: `s:` and the session's id
+    format("session-cookie", &["s%3A"], "_-.%", 24, ANY),
     format("sk-key", &["sk-"], "_-", 20, ANY),
     format("api-token", &["hf_", "api_org_", "r8_", "aio_", "pnu_"], "", 26, ANY),
     format("api-token", &["gsk_", "xai-", "pplx-", "rdme_"], "", 40, ANY),
     format("api-token", &["lsv2_pt_", "lsv2_sk_", "pcsk_", "tfp_"], "_-", 36, ANY),
     // A JSON web token: base64 of `{"`, then the rest of its three parts
-    format("jwt", &["eyJ"], "_.-", 27, ANY),
+    format(WEB_TOKEN, &["eyJ"], "_.-", 27, ANY),
     // An SSH key's fingerprint, as `ssh-keygen -l` and `ssh` print it. The
     // most keeps out the 64-character hex digests of container images.
     format("ssh-fingerprint", &["SHA256:"], "+/", 38, 46),

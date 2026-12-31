@@ -33,7 +33,7 @@ Do NOT load: `crates/cli/`, `eval/`.
 
 ## Adding a rule
 
-1. Copy [_templates/detector.rs](../../_templates/detector.rs) to `src/detect/`. Its `find` sees one run of text, as `email.rs` and `keys.rs` do. `number.rs` reads digits the way the OCR returns them. A rule for values that span lines, or that depend on where they are on the screen, takes every run and returns `Hit`s, as `private_key.rs` and `table.rs` do. A new key format is one more entry in `FORMATS` in `formats.rs`, and a new name for a secret one in `NAMES` in `named.rs`.
+1. Copy [_templates/detector.rs](../../_templates/detector.rs) to `src/detect/`. Its `find` sees one run of text, as `email.rs` and `keys.rs` do. `number.rs` reads digits the way the OCR returns them. A rule for values that span lines, or that depend on where they are on the screen, takes every run and returns `Hit`s, as `private_key.rs` and `table.rs` do. A new key format is one more entry in `FORMATS` in `formats.rs` (and in `LENGTHS`, if its keys all have the same length), and a new name for a secret one in `NAMES` in `named.rs`.
 2. Add it to `RULES` in `src/detect/mod.rs`, and list it in the module's doc comment. `wrap.rs` gives every rule there rows that wrap as one text, too. If the rule's values can have spaces in them, also add it to `WITH_SPACES` in that file.
 3. Test it with lines built by the `testing` helpers in `mod.rs`. Build anything shaped like a secret at run time (`testing::key`), so no secret scanner flags the source.
 4. Add the label it covers to `RULED` in `eval/src/detect.rs`, run `snipscrub-eval detect` on both test sets and record the numbers in `docs/plan.md`.

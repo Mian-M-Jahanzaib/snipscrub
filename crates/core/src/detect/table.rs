@@ -231,6 +231,13 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
             .filter(|other| same_row(&other.rect, &header.rect) && !std::ptr::eq(*other, header))
             .filter(|other| has_words(other))
             .collect();
+        // `STRIPE_SECRET_KEY=...` with its `_` read as spaces is no header.
+        if others
+            .iter()
+            .any(|cell| texts[cell.run].chars[cell.chars.clone()].contains(&'='))
+        {
+            continue;
+        }
         let right = others.iter().map(|other| other.rect.x);
         let next = right
             .filter(|x| *x > header.rect.x)
@@ -239,7 +246,6 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
         let under = |rect: &Rect, head: &Rect| (rect.x - head.x).abs() <= align;
 
         let below = |rect: &Rect| rect.y > header.rect.bottom();
-
         let mut column: Vec<Cell> = (0..words.len())
             .filter(|&k| under(&words[k].rect, &header.rect) && below(&words[k].rect))
             .map(|k| cell(words, k, next - align))
@@ -260,21 +266,30 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
             }
         }
         column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
+        // The rows go on as long as any column does: a cell of this one may
+        // be empty, or a mask the OCR didn't read.
+        let mut rows: Vec<&Rect> = cells
+            .iter()
+            .filter(|cell| below(&cell.rect))
+            .filter(|cell| others.iter().any(|head| under(&cell.rect, &head.rect)))
+            .map(|cell| &cell.rect)
+            .collect();
+        rows.sort_by(|a, b| a.y.total_cmp(&b.y));
         let mut bottom = header.rect.bottom();
-        let mut values = Vec::new();
-        for value in column {
-            if value.rect.y - bottom > ROW_GAP * header.rect.height {
+        for row in rows {
+            if row.y - bottom > ROW_GAP * header.rect.height {
                 break;
             }
-            bottom = value.rect.bottom();
+            bottom = bottom.max(row.bottom());
+        }
+        let mut values = column;
+        values.retain(|value| {
             let beside = cells.iter().any(|other| {
                 same_row(&other.rect, &value.rect)
                     && others.iter().any(|head| under(&other.rect, &head.rect))
             });
-            if beside {
-                values.push(value);
-            }
-        }
+            value.rect.y < bottom && beside
+        });
         let text = |value: &Cell| texts[value.run].string(value.chars.clone());
         let secret = !SHAPED.contains(&rule);
         let filled = |value: &&Cell| !named::stands_in(&text(value));
@@ -283,8 +298,10 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
             phone::RULE => phone::could_be(&text(value)),
             card::RULE => card::could_be(&text(value)),
             ip::RULE => ip::could_be(&text(value)),
-            // A space inside makes it a remark.
-            _ => named::could_be(&text(value)) && !text(value).contains(' '),
+            _ => {
+                let text = text(value);
+                named::could_be(&text) && (!text.contains(' ') || lost_signs(&text))
+            }
         });
         // Words such as `postgres` are passwords too, among others that
         // look like one.
@@ -299,6 +316,13 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
         }
     }
     found
+}
+
+/// Whether `text`, in a column of secrets, has spaces in it because the OCR
+/// lost an `_` or two, and not because it's a remark.
+fn lost_signs(text: &str) -> bool {
+    let mut pieces = text.split(' ');
+    pieces.clone().count() <= 3 && named::no_words(text) && !pieces.any(named::pair)
 }
 
 /// The rule for what's under a header, if it names something sensitive.
@@ -401,8 +425,10 @@ mod tests {
                 &["Wi-Fi", "guest", "Winter2026!", "300 1234567", "2026-08-26"],
                 &["Printer", "admin", "postgres", "3001234568", "2026-08-27"],
                 &["Router", "root", "k2h8#Qx9", "555 014 01", "2026-08-28"],
+                &["NAS", "root", "qDsh#s-E nAcT6Lxuu!", "none", "2026-08-28"],
                 &["Camera", "viewer", "********", "none", "2026-08-29"],
                 &["Door", "front", "not set", "", "2026-08-30"],
+                &["VPN", "front", "ID=7x Qk2", "", "2026-08-30"],
             ],
             120.0,
         );
@@ -410,12 +436,32 @@ mod tests {
             let of_rule = found.iter().filter(|(rule, _)| *rule == name);
             of_rule.map(|(_, text)| text.as_str()).collect()
         };
-        assert_eq!(of("password"), vec!["Winter2026!", "postgres", "k2h8#Qx9"]);
+        assert_eq!(
+            of("password"),
+            vec!["Winter2026!", "postgres", "k2h8#Qx9", "qDsh#s-E nAcT6Lxuu!"]
+        );
         assert_eq!(
             of("phone-number"),
             vec!["300 1234567", "3001234568", "555 014 01"]
         );
-        assert_eq!(found.len(), 6, "{found:?}");
+        assert_eq!(found.len(), 7, "{found:?}");
+    }
+
+    #[test]
+    fn a_column_goes_on_after_empty_cells() {
+        let found = marked(
+            &[
+                &["System", "User", "Password"],
+                &["Router", "admin", "Winter2026!"],
+                &["Camera", "guest", ""],
+                &["Printer", "guest", ""],
+                &["Door", "front", ""],
+                &["NAS", "root", "k2h8#Qx9"],
+            ],
+            120.0,
+        );
+        let found: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(found, vec!["Winter2026!", "k2h8#Qx9"]);
     }
 
     #[test]
@@ -491,6 +537,11 @@ mod tests {
                 &["Secret", "Version"],
                 &["my-tls-cert-2026", "3"],
                 &["smtp-login-2", "1"],
+            ],
+            // A file with its `_` read as spaces.
+            &[
+                &["STRIPE", "SECRET", "KEY=", "#", "live"],
+                &["PUBLIC", "IP=192.", "0.2.", "", ""],
             ],
         ] {
             assert_eq!(marked(rows, 150.0), vec![], "{rows:?}");

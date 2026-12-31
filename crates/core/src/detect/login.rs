@@ -48,14 +48,34 @@ fn url(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
     }
     let host = after_login(c, skip(slashes + 2))?;
 
-    let name_end = k - usize::from(k > 0 && number::space(c, k - 1));
-    let scheme = |c: &&char| c.is_ascii_alphanumeric() || "+-.".contains(**c);
-    let start = name_end - c[..name_end].iter().rev().take_while(scheme).count();
-    let name: String = c[start..name_end].iter().collect();
-    if name.to_ascii_lowercase().starts_with("http") {
-        return Some(skip(slashes + 2)..host - 1);
+    match scheme(c, k) {
+        Some(start) => Some(start..url_end(c, host)),
+        None => Some(skip(slashes + 2)..host - 1),
     }
-    Some(start..url_end(c, host))
+}
+
+/// Where a URL whose `://` is at `k` starts. `None` if it's a web address.
+fn scheme(c: &[char], k: usize) -> Option<usize> {
+    let end = k - usize::from(k > 0 && number::space(c, k - 1));
+    let in_name = |c: &&char| c.is_ascii_alphanumeric() || "+-.".contains(**c);
+    let start = end - c[..end].iter().rev().take_while(in_name).count();
+    let name: String = c[start..end].iter().collect();
+    (!name.to_ascii_lowercase().starts_with("http")).then_some(start)
+}
+
+/// The login that `text` ends in, if it was broken before the `@`:
+/// `postgres://app:9s8dK`. A port has no letters, and a name no digits.
+pub(super) fn cut(text: &Text) -> Option<std::ops::Range<usize>> {
+    let c = &text.chars;
+    let sign = c.windows(3).rposition(|w| w == [':', '/', '/'])?;
+    let login = text.string(sign + 3..c.len());
+    let (user, password) = login.split_once(':')?;
+    let in_name = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
+    let whole = !user.is_empty()
+        && user.chars().all(in_name)
+        && !password.contains(|c: char| c == ' ' || c == '/' || URL_ENDS.contains(c));
+    let made_up = named::looks_made_up(password) && !named::stands_in(password);
+    (whole && made_up).then(|| scheme(c, sign).unwrap_or(sign + 3)..c.len())
 }
 
 /// The login at `k` without the start of a URL, or with one that was

@@ -269,10 +269,15 @@ fn v6(c: &[char], at: usize) -> Option<usize> {
     }
     let (mut groups, mut skipped, mut k) = (1, 0, at + 4);
     while c.get(k) == Some(&':') {
-        let double = c.get(k + 1) == Some(&':');
-        let next = k + 1 + usize::from(double);
+        // The OCR may put spaces after the colons: `fe80: : 8a0: 2f80`.
+        let skip = |k: usize| k + usize::from(number::space(c, k));
+        let second = skip(k + 1);
+        let double = c.get(second) == Some(&':');
+        let next = if double { skip(second + 1) } else { second };
         let len = hex_from(next).len();
-        if !matches!(len, 1..=4) {
+        // Or read the `%` as digits, in `fe80::1ff:fe23:4567:890a%12`.
+        let zone = groups == 4 && skipped == 1 && first.starts_with("fe8") && len <= 8;
+        if len == 0 || (len > 4 && !zone) {
             break;
         }
         skipped += usize::from(double);
@@ -326,6 +331,14 @@ mod tests {
             (&["Gateway:", "198.51.100.86.", "User"], "198.51.100.86"),
             (&["(203.0.113.201)"], "203.0.113.201"),
             (&["10.106.78.228"], "10.106.78.228"),
+            (
+                &["fe80:", ":1ff:fe23:4567:890a%12"],
+                "fe80: :1ff:fe23:4567:890a",
+            ),
+            (
+                &["fe80:", ":", "1ff:", "fe23:", "4567:", "890a9612"],
+                "fe80: : 1ff: fe23: 4567: 890a9612",
+            ),
         ] {
             assert_eq!(addresses(words), vec![address], "{words:?}");
         }

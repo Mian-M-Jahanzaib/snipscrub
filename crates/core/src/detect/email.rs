@@ -2,6 +2,7 @@
 //! a space: in a narrow font, `to lena@` leaves as small a gap as a split.
 //! Only where the gap is too narrow for any space does it read on.
 
+use super::number::space;
 use super::{Match, SOFT, Text};
 
 pub(super) const RULE: &str = "email";
@@ -18,6 +19,10 @@ const MAIL_HOSTS: &[&str] = &[
     "icloud.com",
     "proton.me",
     "protonmail.com",
+];
+/// What most addresses end in.
+pub(super) const ENDINGS: &[&str] = &[
+    "com", "net", "org", "edu", "gov", "info", "dev", "app", "io", "ai",
 ];
 /// What comes before `@` in Kotlin, as in `this@MainActivity.finish()`.
 const KOTLIN: &[&str] = &["this", "super"];
@@ -58,6 +63,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
                 || matches!(c[end], '.' | '-')
                 || comma_for_dot(c, at + 1, end)
                 || before_dot(c, at + 1, end)
+                || beside_dot(c, at + 1, end)
                 || cut(end))
         {
             end += 1;
@@ -133,6 +139,19 @@ fn before_dot(c: &[char], from: usize, k: usize) -> bool {
         && !c[from..k].contains(&'.')
         && c.get(k + 1) == Some(&'.')
         && c.get(k + 2).is_some_and(char::is_ascii_lowercase)
+}
+
+/// Whether the space at `k`, in the domain that starts at `from`, is beside a
+/// dot that the OCR read as a word of its own: `lena@example . com`. What's
+/// after it ends the domain.
+fn beside_dot(c: &[char], from: usize, k: usize) -> bool {
+    let before = c.get(k + 1) == Some(&'.');
+    let dot = if before { k + 1 } else { k - 1 };
+    let alone = c[dot] == '.' && dot > from + 1 && space(c, dot - 1) && space(c, dot + 1);
+    let end = c.iter().skip(dot + 2);
+    let end = end.take_while(|c| c.is_ascii_lowercase()).count();
+    let goes_on = c.get(dot + 2 + end).is_some_and(|c| c.is_alphanumeric());
+    alone && space(c, k) && (2..=4).contains(&end) && !goes_on
 }
 
 /// Whether the text before `start`, back to a space, holds `://`.
@@ -306,6 +325,12 @@ mod tests {
             emails(&["user=noor@quartz", ".example.org", "."]),
             vec!["noor@quartz .example.org"]
         );
+        // The last dot read as a word of its own.
+        assert_eq!(
+            emails(&["'noor@quartz.example", ".", "org", "'"]),
+            vec!["noor@quartz.example . org"]
+        );
+        assert_eq!(emails(&["noor@quartz", ".", "Then"]), Vec::<String>::new());
         // The first dot read as a comma. In a list, it ends the address.
         assert_eq!(
             emails(&["<noor@quartz,example.org>"]),

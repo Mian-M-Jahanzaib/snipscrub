@@ -7,7 +7,7 @@ use super::SOFT;
 
 /// The digit `c` is, or is mistaken for. A zero with a slash or a dot in it
 /// comes back as `192.e.2.7` or `198.51.1@@.9`, and a narrow `4` as `U`.
-fn digit(c: char) -> Option<u32> {
+pub(super) fn digit(c: char) -> Option<u32> {
     match c {
         'o' | 'O' | 'e' | '@' => Some(0),
         'l' | 'I' | 'i' | '|' => Some(1),

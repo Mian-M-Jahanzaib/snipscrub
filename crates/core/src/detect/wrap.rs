@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use super::{Hit, Match, RULES, SOFT, Text, WordList};
-use super::{card, email, ip, login, named, number, phone, word_list};
+use super::{card, email, ip, keys, login, named, number, phone, word_list};
 use crate::Rect;
 
 /// The next row is at most this far below, in line heights.
@@ -22,6 +22,8 @@ const MARGIN: f32 = 1.2;
 /// A full row ends within this many letters of the edge: the next letter may
 /// be a wide one.
 const FULL: f32 = 2.0;
+/// Where all letters are equally wide, a full row ends this close to it.
+const AT_EDGE: f32 = 1.25;
 /// Letters of one case and digits in a row that are too many for a word.
 const LONG: usize = 16;
 /// Where this many other rows of the window end is its edge.
@@ -95,7 +97,8 @@ impl Wraps {
         (line.rows.len() > 1).then_some(line)
     }
 
-    /// Every text that goes on over several rows, from its first one on.
+    /// Every text that goes on over several rows, from its first one on, and
+    /// from each that starts like a new line up to the next.
     pub fn lines<'a>(&self, texts: &[Text<'a>]) -> Vec<Wrapped<'a>> {
         let mut lines: Vec<Wrapped> = Vec::new();
         let mut seen = vec![false; texts.len()];
@@ -106,6 +109,7 @@ impl Wraps {
                 for row in &line.rows {
                     seen[row.run] = true;
                 }
+                lines.extend(line.split(texts));
                 lines.push(line);
             }
         }
@@ -131,6 +135,21 @@ impl<'a> Wrapped<'a> {
             chars: start..self.text.chars.len(),
             sure,
         });
+    }
+
+    /// The texts that start at each row that looks like a new line, if they
+    /// go on over several rows. As one text, a name right after a value would
+    /// be taken for more of it.
+    fn split(&self, texts: &[Text<'a>]) -> Vec<Wrapped<'a>> {
+        let mut lines: Vec<Wrapped> = Vec::new();
+        for row in &self.rows {
+            match lines.last_mut() {
+                Some(line) if !starts_line(&texts[row.run]) => line.add(texts, row.run, row.sure),
+                _ => lines.push(Wrapped::new(texts, row.run)),
+            }
+        }
+        lines.retain(|line| line.rows.len() > 1 && line.rows.len() < self.rows.len());
+        lines
     }
 
     /// Where `range` is in each of the rows it's in.
@@ -221,8 +240,16 @@ impl<'a> Wrapped<'a> {
         if padding.len() < rest.len() && padding.chars().all(|c| c.is_ascii_alphanumeric()) {
             return true;
         }
-        let alone = after.is_none() && rest.len() <= SHORT && !rest.contains(['.', ':', '-']);
-        if row.sure && alone {
+        let first = range.start..row.chars.start;
+        if !by_name(rule)
+            && let Some(missing) = keys::missing(&self.text, &first)
+            && missing > 0
+            && rest.len() <= missing + 1
+        {
+            return true;
+        }
+        let alone = after.is_none() && !rest.contains(['.', ':', '-']);
+        if alone && rest.len() <= SHORT && (row.sure || before.ends_with('-')) {
             return true;
         }
         if url {
@@ -235,7 +262,10 @@ impl<'a> Wrapped<'a> {
         let one_case = long && !rest.contains(|c: char| c.is_ascii_uppercase());
         // `hunter` `2026!`
         let password = by_name(rule) && rest.contains(named::is_odd);
-        one_case || password || !of_words(&rest)
+        // `IlpeflJ`
+        let letters = rest.chars().all(|c| c.is_ascii_alphanumeric());
+        let odd = !by_name(rule) && alone && letters && !named::is_word(&rest);
+        one_case || password || odd || !of_words(&rest)
     }
 }
 
@@ -247,6 +277,15 @@ pub(super) fn find(texts: &[Text], wraps: &Wraps, alone: &[Hit], own_words: &Wor
         let found = RULES.iter().flat_map(|find| find(&line.text));
         let found = found.chain(own_words.find(&line.text));
         hits.extend(found.filter_map(|found| hit(&line, found, alone)));
+        // The `@` may be misread on the next row.
+        let rows = line.rows.iter().rev().skip(1);
+        hits.extend(rows.filter_map(|row| {
+            Some(Hit {
+                rule: login::URL,
+                parts: vec![(row.run, login::cut(&texts[row.run])?)],
+                boxes: None,
+            })
+        }));
     }
     for (run, next) in wraps.next.iter().enumerate() {
         if let Some(next) = next {
@@ -291,9 +330,20 @@ fn hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
             }
         }
         word_list::OWN_WORD | login::CONNECTION => {}
+        _ if is_key(line, &range, rule, alone) => {}
         _ => range = line.value(rule, range)?,
     }
     Some(line.hit(rule, &range))
+}
+
+/// Whether what `rule` found in `range` has the format of a key only if all of
+/// it is one.
+fn is_key(line: &Wrapped, range: &Range<usize>, rule: &str, alone: &[Hit]) -> bool {
+    let value = line.text.string(range.clone());
+    let first = range.start..line.next_row(range).chars.start;
+    let by_format = !by_name(rule) && rule != login::URL;
+    rule == keys::WEB_TOKEN && keys::is_whole_token(&value)
+        || by_format && !line.has(rule, &first, alone) && !of_words(&value)
 }
 
 /// What a rule found in rows that were broken at a space, if it's likely one
@@ -359,8 +409,13 @@ fn one_value(line: &Wrapped, range: &Range<usize>, rule: &str, alone: &[Hit]) ->
         }
         // `for more context.` `@decorator.name`
         email::RULE if end.starts_with('@') => row.sure && !start.ends_with('.'),
-        // `lena@example.co` `m.au`
-        email::RULE if whole => end.contains('.'),
+        // `lena@example.co` `m.au`, `lena@example.co` `m`
+        email::RULE if whole => {
+            let host = line.text.string(range.clone());
+            let ending = host.rsplit('.').next().unwrap_or_default();
+            let common = email::ENDINGS.contains(&ending);
+            end.contains('.') || common && (row.sure || start.ends_with('.'))
+        }
         _ => !two,
     }
 }
@@ -381,10 +436,23 @@ fn in_text(c: &[char], range: &Range<usize>) -> bool {
 }
 
 /// Whether `text` is nothing but words, numbers and signs: `main.rs`,
-/// `12:41`, `node_modules`.
+/// `12:41`, `node_modules`, `ApiClient/11.42`.
 fn of_words(text: &str) -> bool {
-    let mut words = text.split(|c: char| !c.is_alphanumeric());
-    words.all(named::is_word) || 5 * named::in_words(text) >= 3 * text.len()
+    let digits = |part: &str| part.chars().filter(char::is_ascii_digit).count();
+    let is_name = |part: &str| named::in_words(part) + digits(part) == part.len();
+    let mut parts = text.split(|c: char| !c.is_alphanumeric());
+    parts.all(|part| named::is_word(part) || is_name(part))
+        || 5 * named::in_words(text) >= 3 * text.len()
+}
+
+/// Whether `text` starts like a new line (see `new_line`).
+fn starts_line(text: &Text) -> bool {
+    let end = text.chars.iter().position(|&c| c == ' ');
+    let word = text.string(0..end.unwrap_or(text.chars.len()));
+    match word.strip_suffix(':') {
+        Some(name) => new_line(name, Some(':'), false),
+        None => new_line(&word, None, false),
+    }
 }
 
 /// Whether `rest`, which starts a row and has `after` behind it, starts a new
@@ -482,7 +550,7 @@ fn next(texts: &[Text], rows: &[Option<Row>], run: usize) -> Option<Next> {
         inside: sign || a.right() + FULL * letter > edge,
         edge,
         slack: FULL * letter,
-        sure: a.right() + letter > edge && at_edge >= ROWS_AT_EDGE,
+        sure: a.right() + AT_EDGE * letter > edge && at_edge >= ROWS_AT_EDGE,
     })
 }
 
@@ -492,13 +560,16 @@ fn same_row(a: &Rect, b: &Rect) -> bool {
 
 /// How wide the text is up to where a row could be broken: a space or a dash.
 fn first_piece(text: &Text) -> f32 {
-    let Some(word) = text.words.first() else {
-        return 0.0;
-    };
-    let letters = word.text.chars().count().max(1) as f32;
-    let sign = word.text.chars().position(|c| c == '-');
-    let piece = sign.map_or(letters, |sign| (sign + 1) as f32);
-    word.rect.width * piece / letters
+    let end = text.chars.iter().position(|c| matches!(c, ' ' | '-'));
+    // The dash stays in the row.
+    let end = end.map_or(text.chars.len(), |k| k + usize::from(text.chars[k] == '-'));
+    let last = end.checked_sub(1).and_then(|k| text.from[k]);
+    last.map_or(0.0, |(word, i)| {
+        let word = text.words[word];
+        let letters = word.text.chars().count().max(1) as f32;
+        let right = word.rect.x + word.rect.width * (i + 1) as f32 / letters;
+        right - text.words[0].rect.x
+    })
 }
 
 #[cfg(test)]
@@ -646,6 +717,77 @@ mod tests {
     }
 
     #[test]
+    fn a_format_says_where_a_value_ends() {
+        // What's on the second row could be a word.
+        let web_token = format!("{}.{}.{}", key("eyJ", 33), key("eyJ", 20), key("", 27));
+        let bot_token = format!("176396711:AA{}", key("", 29));
+        for (first, rest) in [
+            (web_token.as_str(), "GQyimitjcSpmtiP4"),
+            (&bot_token, "Xbzz"),
+            (&key("ghp_", 24), "Production"),
+            ("lena.fischer@quartz.example.co", "m"),
+            ("lena.fischer@quartz.example.", "org"),
+        ] {
+            let line = format!("2026-04-07 08:12:55 INFO {first}{rest}");
+            let columns = line.len() - rest.len();
+            let full = "=".repeat(columns);
+            let found = found(terminal(columns, &[&full, &full, &line, "$ ls"]));
+            assert_eq!(found, vec![format!("{first}\n{rest}")]);
+        }
+    }
+
+    #[test]
+    fn a_key_goes_on_until_it_has_its_length() {
+        for (first, rest) in [
+            (key("dop_v1_", 63), "b"),
+            (key("ghp_", 33), "pzg"),
+            (key("glpat-", 16) + "-", "Ev"),
+        ] {
+            // Nothing else shows where the edge is.
+            let lines = rows(&["Your new token:", &first, rest, "Name"]);
+            assert_eq!(found(lines), vec![format!("{first}\n{rest}")]);
+        }
+        // Where the OCR split the next row in pieces, or lost signs in it.
+        let first = key("sk-proj-", 40);
+        let mut rest = layout(&["4myi", "UAnz", "fVEgCpZ", "iBRhsL7"], 3.0, 15.0);
+        rest.words[0].text = "4myi".into();
+        let lines = vec![at(0, 0, &first), rest];
+        assert_eq!(
+            found(lines),
+            vec![format!("{first}\n4myiUAnzfVEgCpZiBRhsL7")]
+        );
+        let lines = rows(&["rotate it after the demo: glpat-", "Fw5U caxBtw okt4UxNS"]);
+        assert_eq!(found(lines), vec!["glpat-\nFw5U caxBtw okt4UxNS"]);
+    }
+
+    #[test]
+    fn each_of_two_values_goes_on() {
+        let (a, b) = (key("", 40), "9c1185a5c5e9fc54612808977ee8f548b2258d31");
+        let columns = 45;
+        let lines = [format!("SESSION_SECRET={a}"), format!("JWT_SECRET={b}")];
+        let lines = [&*lines[0], &lines[1], "PORT=5000"];
+        let (a, b) = (a.split_at(columns - 15), b.split_at(columns - 11));
+        assert_eq!(
+            found(terminal(columns, &lines)),
+            vec![format!("{}\n{}", a.0, a.1), format!("{}\n{}", b.0, b.1)]
+        );
+    }
+
+    #[test]
+    fn a_login_is_found_before_its_host() {
+        let row = |login: &str| {
+            let line = format!("retry 2/5 url=postgres://{login}");
+            let full = "=".repeat(line.len());
+            // The next row was misread.
+            found(rows(&[&full, &full, &line, "kue .41.172.97 : 5U32/users"]))
+        };
+        let login = format!("app:{}", key("", 12));
+        assert_eq!(row(&login), vec![format!("postgres://{login}")]);
+        assert_eq!(row("localhost:5432"), Vec::<String>::new());
+        assert_eq!(row("localhost:port"), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_value_broken_at_a_space_is_found() {
         for (value, own_word) in [
             ("(415) 555-0132", ""),
@@ -691,6 +833,7 @@ mod tests {
             (vec![&env, "lena@build-7:~/app$ ls"], vec![&secret]),
             (vec![&env, "production settings end here"], vec![&secret]),
             (vec![&env, "#[cfg(windows)]"], vec![&secret]),
+            (vec![&env, "ApiClient/11.42.3"], vec![&secret]),
             // Two addresses, one below the other
             (
                 vec!["lena@example.com", "max@example.org"],

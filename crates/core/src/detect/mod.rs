@@ -198,6 +198,8 @@ impl<'a> Text<'a> {
     /// where the one before ends or a little after.
     fn new(pieces: &[&'a Line]) -> Self {
         let mut text = Text::default();
+        let words = pieces.iter().flat_map(|line| &line.words);
+        let height = words.map(|word| word.rect.height).fold(0.0, f32::max);
         // The last word, and which piece it's in.
         let mut before: Option<(&Word, usize)> = None;
         for (p, line) in pieces.iter().enumerate() {
@@ -206,7 +208,7 @@ impl<'a> Text<'a> {
                 let mut skip = 0;
                 if let Some((last, piece)) = before {
                     let same_line = piece == p;
-                    match join(last, word, same_line.then_some(line.pass)) {
+                    match join(last, word, same_line.then_some(line.pass), height) {
                         Join::Glued if !same_line && read_twice(last, word) => skip = 1,
                         Join::Glued if !same_line && thin_start(last, word) => {
                             text.stray.push(text.chars.len());
@@ -410,8 +412,8 @@ enum Join {
 }
 
 /// How words `a` and `b` join up. `line` is the pass of the line holding
-/// both, if one does.
-fn join(a: &Word, b: &Word, line: Option<Pass>) -> Join {
+/// both, if one does, and `row` how high the highest word of their row is.
+fn join(a: &Word, b: &Word, line: Option<Pass>, row: f32) -> Join {
     // The line model put its spaces where it saw them.
     if line == Some(Pass::Model) {
         return Join::Space;
@@ -420,7 +422,14 @@ fn join(a: &Word, b: &Word, line: Option<Pass>) -> Join {
     if lone_dash(a) || lone_dash(b) {
         return Join::Space;
     }
-    let gap = (b.rect.x - a.rect.right()) / a.rect.height.max(b.rect.height);
+    // Beside a dot, the two may both be low: `lena@example` `.` `com`.
+    let dot = a.text == "." || b.text == ".";
+    let height = if dot {
+        row
+    } else {
+        a.rect.height.max(b.rect.height)
+    };
+    let gap = (b.rect.x - a.rect.right()) / height;
     let joiner = |c: Option<char>| c.is_some_and(|c| JOINERS.contains(&clean(c)));
     let symbol = joiner(a.text.chars().last()) || joiner(b.text.chars().next());
     if line == Some(Pass::CodeLine) && gap < TOUCHING && !symbol {
@@ -643,13 +652,25 @@ mod tests {
         // Two passes that both read the dot where their pieces overlap.
         let address = layout(&["lena@example."], 8.0, 30.0);
         let tld = shifted(layout(&[".org"], 8.0, 30.0), 12.0 * CHAR);
+        // A dot by itself, before letters that are all low.
+        let name = layout(&["max@example"], 8.0, 60.0);
+        let mut com = shifted(layout(&[".", "com"], 4.0, 60.0), 11.0 * CHAR + 4.0);
+        for (word, height) in com.words.iter_mut().zip([2.0, 5.0]) {
+            word.rect.y += word.rect.height - height;
+            word.rect.height = height;
+        }
         let reading = Reading {
-            lines: vec![far, tld, end, address, start],
+            lines: vec![far, tld, end, com, address, name, start],
             ..Reading::default()
         };
         assert_eq!(
             run_texts(&reading),
-            vec!["KEY=sk_live_abc x", "Saved", "lena@example.org"]
+            vec![
+                "KEY=sk_live_abc x",
+                "Saved",
+                "lena@example.org",
+                "max@example.com"
+            ]
         );
     }
 
