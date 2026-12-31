@@ -15,6 +15,7 @@ use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use snipscrub_core::speed::FullSpeed;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -580,6 +581,8 @@ fn check_all<C>(
         };
         // If more were copied meanwhile, only the last is still there.
         let (number, picture) = pictures.try_iter().last().unwrap_or(next);
+        // Somebody may paste it any moment.
+        let _speed = FullSpeed::ask();
         let promise = Arc::new(Promise::new(patience));
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
             let private = || done(number, Outcome::Private(Arc::clone(&promise)));

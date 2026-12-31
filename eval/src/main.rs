@@ -29,6 +29,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use snipscrub_core::Rect;
+use snipscrub_core::speed::FullSpeed;
 
 #[derive(Parser)]
 #[command(name = "snipscrub-eval", about = "Accuracy checks for SnipScrub")]
@@ -195,7 +196,10 @@ impl Span {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let command = Cli::parse().command;
+    // Otherwise times on battery can't be compared with others.
+    let _speed = FullSpeed::ask();
+    match command {
         Command::Ocr {
             data,
             scale,

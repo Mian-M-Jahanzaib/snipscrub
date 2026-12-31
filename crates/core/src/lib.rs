@@ -13,6 +13,8 @@ pub mod model;
 #[cfg(windows)]
 pub mod read;
 #[cfg(windows)]
+pub mod speed;
+#[cfg(windows)]
 pub mod verify;
 
 /// A rectangle in image pixels, measured from the top-left corner.

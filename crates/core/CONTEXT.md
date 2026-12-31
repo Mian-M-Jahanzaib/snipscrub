@@ -11,7 +11,7 @@ One job: turn a screenshot into a safe one. The app and the command-line tool bo
 | 3 | burn: paint the boxes on a copy in one solid color, encode a fresh PNG | `src/burn.rs` | done ([0005](../../docs/decisions/0005-solid-fill-redaction.md), [0015](../../docs/decisions/0015-look-again-until-nothing-shows.md)) |
 | 4 | verify: read the painted image again, run the rules on what still shows, and check that every box is one color. What's found is painted over too, until nothing is | `src/verify.rs` | done ([0015](../../docs/decisions/0015-look-again-until-nothing-shows.md)) |
 
-`clean` in `src/clean.rs` runs all four.
+`clean` in `src/clean.rs` runs all four. A program that calls it for somebody who waits also asks for full speed (`src/speed.rs`), as Windows slows down programs in the background on battery ([0026](../../docs/decisions/0026-pictures-are-checked-at-full-speed.md)).
 
 Rust module names can't start with a digit, so order lives in this table instead of numbered folders.
 
