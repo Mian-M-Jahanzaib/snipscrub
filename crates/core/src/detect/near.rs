@@ -273,6 +273,7 @@ fn after_name(c: &[char], part: Range<usize>) -> Range<usize> {
     let mut slashes = (start..end).filter(|k| matches!(c[*k], '/' | '\\'));
     if let (Some(slash), None) = (slashes.next(), slashes.next())
         && slash > start
+        && !(c[start..slash].contains(&'.') && has_query(&c[slash + 1..end]))
     {
         start = slash + 1;
     }
@@ -287,6 +288,15 @@ fn after_name(c: &[char], part: Range<usize>) -> Range<usize> {
     let named = start > part.start;
     let host = host.filter(|k| named && start + SHORTEST <= *k);
     start..host.unwrap_or(end)
+}
+
+/// Whether `path` asks a site for something, as in a link without its
+/// `https://`: `youtube.com/watch?v=dQw4w9WgXcQ`.
+fn has_query(path: &[char]) -> bool {
+    let of_name = |c: &&char| c.is_ascii_alphanumeric() || matches!(**c, '_' | '-' | '.');
+    let query = path.split(|c| *c == '?').nth(1).unwrap_or_default();
+    let name = query.iter().take_while(of_name).count();
+    name > 0 && query.get(name) == Some(&'=')
 }
 
 #[cfg(test)]
@@ -317,6 +327,7 @@ mod tests {
             ("--auth=dana:Winter2026!", "Winter2026!"),
             ("smtp dana:Winter2026!@smtp.example.com", "Winter2026!"),
             ("db: dana/Fjord30Meadow@ORCL", "Fjord30Meadow"),
+            ("dana.kim/wL56?w6clRm", "wL56?w6clRm"),
             // Code
             ("db.open('dana', 'Winter2026!')", "Winter2026!"),
             ("seal(user, \"Fjord30Meadow\");", "Fjord30Meadow"),
@@ -393,6 +404,10 @@ mod tests {
             "let userId$1 = 0;",
             "Subject: =?utf-8?q?Login_f=C3=BCr_Dana?=",
             "server: v7a-*-windows-msvc, [a-zA-Z_@0-9]",
+            // Links as browsers show them, and one with its start hidden
+            "youtube.com/watch?v=dQw4w9WgXcQ",
+            "youtu.be/dQw4w9WgXcQ?t=43",
+            "s3.example.com/a.pdf?X-Amz-Expires=36o0&X-Amz-Signature",
             // Sums, colors, links, formats
             "token expires now+30days or size*16bit",
             "key guifg=#87afaf guibg=#51aebe",

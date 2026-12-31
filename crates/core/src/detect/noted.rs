@@ -64,9 +64,9 @@ fn password_after(c: &[char], k: usize) -> Option<Range<usize>> {
     let slash = c[k] == '/';
     let spaced = space(c, k - 1) && space(c, k + 1);
     let glued = if slash {
-        c[k - 1].is_ascii_digit()
+        c[k - 1].is_ascii_digit() && !in_link(&c[..k])
     } else {
-        !matches!(c.get(k + 1), Some(':' | '/')) && ends_in_user(&c[..k])
+        !matches!(c.get(k + 1), Some(':' | '/')) && ends_in_user(&c[..k]) && !is_port(&c[k + 1..])
     };
     if !(slash && spaced || glued && !space(c, k + 1)) {
         return None;
@@ -130,6 +130,22 @@ fn ends_in_user(c: &[char]) -> bool {
     let before = &c[..c.len() - user];
     let open = |c: &char| matches!(*c, ' ' | SOFT | '(') || QUOTES.contains(*c);
     user > 0 && before.last().is_none_or(open)
+}
+
+/// Whether `c` ends in part of a link, which a `/` goes on with:
+/// `example.com:8443/`, `mail.example.com/u/0/`.
+fn in_link(c: &[char]) -> bool {
+    let word = c.rsplit(|c| matches!(*c, ' ' | SOFT)).next();
+    let word = word.unwrap_or_default();
+    let port = word.rsplit(|c| *c == ':').next().unwrap_or_default();
+    let port = port.len() < word.len() && port.iter().all(char::is_ascii_digit);
+    port || word.contains(&'/')
+}
+
+/// Whether `c` starts with a port and a path: `3000/login`.
+fn is_port(c: &[char]) -> bool {
+    let digits = c.iter().take_while(|c| c.is_ascii_digit()).count();
+    (2..=5).contains(&digits) && c.get(digits) == Some(&'/')
 }
 
 /// Whether `c` ends in a mail address, and nothing is copied there.
@@ -199,6 +215,9 @@ mod tests {
             "ssh://user@[2001:db8::1]:22/repo.git",
             "postgres://app@10.0.0.5:5432/bi11ing",
             "Login: https://example.com:443/b2",
+            "login: localhost:3000/login?next=%2Fbilling",
+            "user guide: intranet.example.com:8443/b2?page=10482",
+            "user guide: mail.example.com/u/0/#inbox/FMfcgzGtwKQfZxYw",
             "git clone git@example.com:billing2",
             "scp a.txt dana@example.com:backup2",
             "dana@example.com / sales-team-berlin",
