@@ -12,6 +12,7 @@
 #[cfg(test)]
 mod apart;
 mod clipboard;
+mod only_copy;
 mod watch;
 
 use std::error::Error;
@@ -29,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
 use clipboard::Picture;
+use only_copy::OnlyCopy;
 use watch::{News, Outcome, Watch};
 
 /// The label Tauri knows the window by.
@@ -64,6 +66,10 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
+    // If there's another copy, that one opens its window now.
+    let Some(only_copy) = OnlyCopy::new()? else {
+        return Ok(());
+    };
     // If it can't read them, all it could do is take pictures away.
     Reader::new()?;
 
@@ -76,6 +82,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         let _ = handle.run_on_main_thread(move || tray.show(&news));
     })?;
     app.manage(watch);
+    let handle = app.handle().clone();
+    only_copy.when_another_starts(move || open_window_soon(&handle));
 
     app.run(|_, event| {
         // Closing the last window asks to exit without a code: stay in the

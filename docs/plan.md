@@ -68,7 +68,7 @@ status: in progress
 - [ ] Screenshots-folder watcher
 - [ ] Review window (React): a toggle per item, draw your own box, copy or save
 - [ ] Keep the web view's crash reports on the PC and delete them, before the review window shows a screenshot ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
-- [ ] Only one copy of the app runs at a time
+- [x] Only one copy of the app runs at a time: starting it again opens the window of the first
 - [ ] Settings: "Ask me first" mode, the personal word list
 - [ ] Warning about original copies ([0006](decisions/0006-warn-about-original-copies.md))
 - [ ] Experiment: delayed clipboard rendering, so a fast paste waits for the redacted image

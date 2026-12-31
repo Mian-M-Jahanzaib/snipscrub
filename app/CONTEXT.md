@@ -17,6 +17,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/main.rs` | the tray icon and its menu, opening the window, staying in the tray when it closes, and cleaning a picture for the watch |
 | `src-tauri/src/watch.rs` | the watch on the clipboard: has each picture checked, and swaps it or takes it off |
 | `src-tauri/src/clipboard.rs` | reads the picture on the clipboard, and puts another in its place |
+| `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
 | `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
 | `src-tauri/tauri.conf.json` | the app's name and id, where the page is, and the content-security policy |
 | `src/` | the window's page, in React and TypeScript |
@@ -30,6 +31,7 @@ What happens in the app:
 3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
 4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
 5. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it.
+6. Starting the app again opens the window of the copy that's running, and the new one ends.
 
 ## Run
 
@@ -58,4 +60,4 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 
 ## Check
 
-`cargo test -p snipscrub-app` passes; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, and Quit ends it. The check needs a desktop with a taskbar, so it can't run in CI.
+`cargo test -p snipscrub-app` passes; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, starting the app again opens it again, and Quit ends it. The check needs a desktop with a taskbar, so it can't run in CI.

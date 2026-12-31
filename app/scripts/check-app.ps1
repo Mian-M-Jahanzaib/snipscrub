@@ -1,5 +1,5 @@
 # Checks the built tray app the way a user would use it: the icon, its menu, the
-# window, closing it, and Quit. While the window is open it also watches for
+# window, closing it, starting the app again, and Quit. While the window is open it also watches for
 # network connections, which there must be none of (docs/decisions/0007, 0011).
 #
 # Run it with `npm run check` after `npm run tauri build`. It takes about half a
@@ -117,6 +117,10 @@ function Get-WebViewProcesses {
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($webViewFolder) }
 }
 
+if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue) {
+    'Quit SnipScrub first: only one copy runs at a time.'
+    exit 1
+}
 $app = Start-Process -FilePath $Exe -PassThru
 $null = $app.Handle # keeps the exit code readable
 $webViewFolder = Join-Path $env:LOCALAPPDATA 'io.github.mian-m-jahanzaib.snipscrub'
@@ -153,6 +157,14 @@ try {
     [void][Native]::PostMessage($window.Handle, 0x0010 <# WM_CLOSE #>, [IntPtr]0, [IntPtr]0)
     Assert-That (Wait-Until { -not (Get-AppWindow) -and -not (Get-WebViewProcesses) }) 'closing it ends the web view'
     Assert-That (-not $app.HasExited -and [Native]::HasIcon($tray.Handle, $iconId)) 'the app stays in the tray'
+
+    $another = Start-Process -FilePath $Exe -PassThru
+    $null = $another.Handle
+    Assert-That ($another.WaitForExit(10000) -and $another.ExitCode -eq 0) 'another copy ends by itself'
+    $window = Wait-Until { Get-AppWindow } 20
+    Assert-That $window 'and the first opens its window'
+    [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+    Assert-That (Wait-Until { -not (Get-AppWindow) }) 'which closes'
 
     Send-IconClick 0x0202
     Assert-That (Wait-Until { Get-AppWindow } 20) 'a left-click opens the window'
