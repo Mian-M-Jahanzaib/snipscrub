@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{Hit, SOFT, Text, card, ip, named, phone};
+use super::{Hit, SOFT, Text, card, ip, looks, named, phone};
 use crate::Rect;
 
 /// The rules whose marks can tell what a column holds.
@@ -292,7 +292,7 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
         });
         let text = |value: &Cell| texts[value.run].string(value.chars.clone());
         let secret = !SHAPED.contains(&rule);
-        let filled = |value: &&Cell| !named::stands_in(&text(value));
+        let filled = |value: &&Cell| !looks::stands_in(&text(value));
         let filled = values.iter().filter(filled).count();
         values.retain(|value| match rule {
             phone::RULE => phone::could_be(&text(value)),
@@ -300,12 +300,12 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
             ip::RULE => ip::could_be(&text(value)),
             _ => {
                 let text = text(value);
-                named::could_be(&text) && (!text.contains(' ') || lost_signs(&text))
+                looks::could_be(&text) && (!text.contains(' ') || lost_signs(&text))
             }
         });
         // Words such as `postgres` are passwords too, among others that
         // look like one.
-        let sure = |value: &&Cell| !secret || named::looks_made_up(&text(value));
+        let sure = |value: &&Cell| !secret || looks::looks_made_up(&text(value));
         let count = values.iter().filter(sure).count();
         if count > 0 && 2 * count >= filled {
             found.extend(values.into_iter().map(|value| Hit {
@@ -322,7 +322,7 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
 /// lost an `_` or two, and not because it's a remark.
 fn lost_signs(text: &str) -> bool {
     let mut pieces = text.split(' ');
-    pieces.clone().count() <= 3 && named::no_words(text) && !pieces.any(named::pair)
+    pieces.clone().count() <= 3 && looks::no_words(text) && !pieces.any(looks::pair)
 }
 
 /// The rule for what's under a header, if it names something sensitive.

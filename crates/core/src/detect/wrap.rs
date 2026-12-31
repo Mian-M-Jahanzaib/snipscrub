@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use super::{Hit, Match, RULES, SOFT, Text, WordList};
-use super::{card, email, ip, keys, login, named, number, phone, word_list};
+use super::{card, email, ip, keys, login, looks, named, number, phone, word_list};
 use crate::Rect;
 
 /// The next row is at most this far below, in line heights.
@@ -261,10 +261,10 @@ impl<'a> Wrapped<'a> {
         let long = rest.len() >= LONG && rest.chars().all(|c| c.is_ascii_alphanumeric());
         let one_case = long && !rest.contains(|c: char| c.is_ascii_uppercase());
         // `hunter` `2026!`
-        let password = by_name(rule) && rest.contains(named::is_odd);
+        let password = by_name(rule) && rest.contains(looks::is_odd);
         // `IlpeflJ`
         let letters = rest.chars().all(|c| c.is_ascii_alphanumeric());
-        let odd = !by_name(rule) && alone && letters && !named::is_word(&rest);
+        let odd = !by_name(rule) && alone && letters && !looks::is_word(&rest);
         one_case || password || odd || !of_words(&rest)
     }
 }
@@ -380,7 +380,7 @@ pub(super) fn named_above(texts: &[Text], hit: &Hit) -> bool {
 /// code. After a name in the row above, a word is most often the next line's.
 fn made_up(line: &Wrapped, range: &Range<usize>) -> bool {
     let value = line.text.string(range.clone());
-    let sign = |c: char| c.is_ascii_digit() || named::is_odd(c);
+    let sign = |c: char| c.is_ascii_digit() || looks::is_odd(c);
     value.contains(sign) && !value.contains(OPENING)
 }
 
@@ -439,10 +439,10 @@ fn in_text(c: &[char], range: &Range<usize>) -> bool {
 /// `12:41`, `node_modules`, `ApiClient/11.42`.
 fn of_words(text: &str) -> bool {
     let digits = |part: &str| part.chars().filter(char::is_ascii_digit).count();
-    let is_name = |part: &str| named::in_words(part) + digits(part) == part.len();
+    let is_name = |part: &str| looks::in_words(part) + digits(part) == part.len();
     let mut parts = text.split(|c: char| !c.is_alphanumeric());
-    parts.all(|part| named::is_word(part) || is_name(part))
-        || 5 * named::in_words(text) >= 3 * text.len()
+    parts.all(|part| looks::is_word(part) || is_name(part))
+        || 5 * looks::in_words(text) >= 3 * text.len()
 }
 
 /// Whether `text` starts like a new line (see `new_line`).
@@ -477,7 +477,7 @@ fn new_line(rest: &str, after: Option<char>, url: bool) -> bool {
         .all(|c| c.is_alphanumeric() || "_.-".contains(c))
         && (capitals || of_words(name));
     let named = is_name && (value.contains(|c| c != '=') || matches!(after, Some('=' | ':')));
-    opens || year || prompt || named || named::is_uuid(rest)
+    opens || year || prompt || named || looks::is_uuid(rest)
 }
 
 /// Where a run of text is, and how wide its letters are on average.

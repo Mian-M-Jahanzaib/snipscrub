@@ -13,9 +13,11 @@
 //! `private_key`, `ip`, `card`, `phone`, `login` (URLs and connection
 //! strings with a password in them), `named` (secrets that only their name
 //! gives away), `table` (what a column's other cells or its header say is
-//! sensitive) and `word_list` (the user's own words). `number` reads digits
-//! for the rules that match them.
+//! sensitive) and `word_list` (the user's own words). `between` reads what
+//! stands between a name and its value, `looks` judges a value by itself, and
+//! `number` reads digits.
 
+mod between;
 mod card;
 mod clean;
 mod email;
@@ -23,6 +25,7 @@ mod formats;
 mod ip;
 mod keys;
 mod login;
+mod looks;
 mod named;
 mod number;
 mod phone;

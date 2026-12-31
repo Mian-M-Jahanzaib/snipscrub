@@ -4,8 +4,7 @@
 //! Those of a database are hidden whole, as they also say where it is; in a
 //! web address, only the user and password are.
 
-use super::named;
-use super::{Match, SOFT, Text, number};
+use super::{Match, SOFT, Text, looks, number};
 
 pub(super) const URL: &str = "url-with-password";
 pub(super) const CONNECTION: &str = "connection-string";
@@ -74,7 +73,7 @@ pub(super) fn cut(text: &Text) -> Option<std::ops::Range<usize>> {
     let whole = !user.is_empty()
         && user.chars().all(in_name)
         && !password.contains(|c: char| c == ' ' || c == '/' || URL_ENDS.contains(c));
-    let made_up = named::looks_made_up(password) && !named::stands_in(password);
+    let made_up = looks::looks_made_up(password) && !looks::stands_in(password);
     (whole && made_up).then(|| scheme(c, sign).unwrap_or(sign + 3)..c.len())
 }
 
@@ -120,7 +119,7 @@ fn after_login(c: &[char], from: usize) -> Option<usize> {
     let whole = !login.contains(['/', '?', '#', '"', '<', '>'])
         && user.matches(' ').count() <= 1
         && !password.contains(' ');
-    (whole && !password.is_empty() && !named::stands_in(password)).then_some(from + at + 1)
+    (whole && !password.is_empty() && !looks::stands_in(password)).then_some(from + at + 1)
 }
 
 /// Where a URL whose host starts at `from` ends. In the host, the OCR may

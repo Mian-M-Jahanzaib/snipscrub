@@ -8,9 +8,14 @@
 
 use std::ops::Range;
 
-use super::keys::{look_alike, word_at};
-use super::number::{self, space, words_before};
-use super::{Hit, Match, SOFT, THIN, Text, WordList, Wraps};
+use super::between::{QUOTES, Sign, after_signs, sets, value, value_start};
+use super::keys::look_alike;
+use super::looks::{
+    code, in_name, in_words, is_odd, is_option, is_plain, is_uuid, looks_random, no_words,
+    of_words, pair, place, stands_in, stands_out,
+};
+use super::number::{space, words_before};
+use super::{Hit, Match, SOFT, Text, WordList, Wraps};
 use crate::Rect;
 
 pub(super) const PASSWORD: &str = "password";
@@ -100,76 +105,10 @@ const OTHER_KEYS: &[&str] = &[
 const NEAR: usize = 8;
 /// The most characters between a name and its value.
 const SIGNS: usize = 12;
-/// The shortest secret looked for in the rest of the image.
-const AGAIN: usize = 6;
-/// The shortest random-looking value, the shortest without both small letters
-/// and capitals, and the shortest made of hex digits.
-const RANDOM: usize = 20;
-const RANDOM_ONE_CASE: usize = 24;
-const RANDOM_HEX: usize = 32;
-/// Values that say something about the secret and aren't one.
-const PLAIN_WORDS: &[&str] = &[
-    "true",
-    "false",
-    "null",
-    "none",
-    "undefined",
-    "string",
-    "str",
-    "text",
-    "char",
-    "varchar",
-    "bool",
-    "boolean",
-    "integer",
-    "int",
-    "number",
-    "bytes",
-    "object",
-    "any",
-    "unknown",
-    "read",
-    "write",
-    "required",
-    "optional",
-    "missing",
-    "present",
-    "absent",
-    "invalid",
-    "incorrect",
-    "wrong",
-    "expired",
-    "changed",
-    "hidden",
-    "enabled",
-    "disabled",
-    "default",
-    "empty",
-    "unset",
-    "never",
-    "pass",
-    "passed",
-    "fail",
-    "failed",
-    "weak",
-    "strong",
-    "password",
-    "secret",
-    "token",
-    "auto",
-    "prompt",
-    "base64",
-    "sha256",
-    "sha-256",
-    "argon2",
-    "argon2id",
-    "pbkdf2",
-];
 /// Words that make `... / value` a user and a password.
 const LOGIN_WORDS: &[&str] = &[
     "admin", "root", "user", "username", "login", "account", "router", "wifi", "creds",
 ];
-const QUOTES: &str = "\"'`";
 /// How far to the right of a name its value may be, in line heights, when
 /// the OCR read them apart.
 const RIGHT: f32 = 20.0;
@@ -178,19 +117,6 @@ const RIGHT: f32 = 20.0;
 const BELOW: f32 = 1.8;
 const ALIGN: f32 = 1.0;
 const IN_BOX: f32 = 1.6;
-
-/// What stands between a name and its value.
-#[derive(Clone, Copy, PartialEq)]
-enum Sign {
-    /// `=` with nothing around it, after a name in capitals: a `.env` line.
-    Env,
-    /// `=` or `:`, with or without spaces.
-    Set,
-    /// The word `is`, or `==` in code, where a value is only looked at.
-    Is,
-    /// Only a space, or the `/` in `admin / ...`.
-    Space,
-}
 
 /// Names and values in one run of text.
 pub(super) fn find(text: &Text) -> Vec<Match> {
@@ -309,13 +235,6 @@ pub(super) fn find_again(texts: &[Text], wraps: &Wraps, hits: &[Hit]) -> Vec<Hit
         }
     }
     again
-}
-
-/// Whether `value` can't be an ordinary word, as `postgres` can.
-fn stands_out(value: &str) -> bool {
-    let letter = value.contains(|c: char| c.is_alphabetic());
-    let other = value.contains(|c: char| c.is_ascii_digit() || is_odd(c));
-    letter && other && value.chars().count() >= AGAIN
 }
 
 /// How far `b` is to the right of `a`, if it's on the same row and near.
@@ -559,79 +478,6 @@ fn random_values(text: &Text) -> impl Iterator<Item = Range<usize>> {
         .filter(|piece| looks_random(&string(c, piece)))
 }
 
-fn looks_random(value: &str) -> bool {
-    let digit = value.contains(|c: char| c.is_ascii_digit());
-    let hex = value.chars().all(|c| c.is_ascii_hexdigit());
-    if !digit || value.starts_with("AAAA") || value.starts_with("pk_") {
-        return false;
-    }
-    if hex {
-        return value.len() >= RANDOM_HEX && value.contains(|c: char| c.is_ascii_alphabetic());
-    }
-    // `51EEE242-AD87-11d3-9C1E-0090278BBD99` is an id, and
-    // `KEY_ISO_Level2_Latch` a name.
-    let parts: Vec<&str> = value.split('_').collect();
-    if is_uuid(value) || (parts.len() >= 3 && parts.iter().all(|part| is_word(part))) {
-        return false;
-    }
-    let mixed = value.contains(|c: char| c.is_ascii_lowercase())
-        && value.contains(|c: char| c.is_ascii_uppercase());
-    if !mixed {
-        let plain = value.chars().all(|c| c.is_ascii_alphanumeric());
-        return plain && value.len() >= RANDOM_ONE_CASE && changes(value) * 4 >= value.len();
-    }
-    value.len() >= RANDOM && no_words(value)
-}
-
-/// How many characters of `value` are of another kind than the one before.
-/// In random text, most are. In names made of words, few are.
-fn changes(value: &str) -> usize {
-    let kind = |c: u8| match c {
-        b'a'..=b'z' => 0,
-        b'A'..=b'Z' => 1,
-        b'0'..=b'9' => 2,
-        _ => 3,
-    };
-    let pairs = value.as_bytes().windows(2);
-    pairs.filter(|pair| kind(pair[0]) != kind(pair[1])).count()
-}
-
-/// Whether `value`, with small letters and capitals in it, is no name made of
-/// words: `eFpOWEpuWXFvJSpI`, but not `getUserIdOrNull`.
-pub(super) fn no_words(value: &str) -> bool {
-    changes(value) * 5 >= value.len() * 2 && in_words(value) * 5 < value.len() * 3
-}
-
-pub(super) fn is_uuid(value: &str) -> bool {
-    value.split('-').map(str::len).eq([8, 4, 4, 4, 12])
-}
-
-/// Whether `part` is written like a word in a name: `iso`, `ISO`, `Level2`.
-pub(super) fn is_word(part: &str) -> bool {
-    let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
-    let small = letters.trim_start_matches(|c: char| c.is_ascii_uppercase());
-    let capitals = letters.len() - small.len();
-    small.chars().all(|c| c.is_ascii_lowercase()) && (capitals <= 1 || small.is_empty())
-}
-
-/// How many characters of `value` are in words, as in `Dot11SetDefaultKeyId`:
-/// three small letters or more, or two after a capital.
-pub(super) fn in_words(value: &str) -> usize {
-    let bytes = value.as_bytes();
-    let mut count = 0;
-    let mut k = 0;
-    while k < bytes.len() {
-        let capital = usize::from(bytes[k].is_ascii_uppercase());
-        let small = bytes[k + capital..].iter();
-        let word = capital + small.take_while(|b| b.is_ascii_lowercase()).count();
-        if word >= 3 {
-            count += word;
-        }
-        k += word.max(1);
-    }
-    count
-}
-
 /// Whether nothing but signs comes before the word that holds `name`.
 fn name_starts_run(c: &[char], name: usize) -> bool {
     let before = &c[..name];
@@ -639,177 +485,6 @@ fn name_starts_run(c: &[char], name: usize) -> bool {
     let word = before.iter().rev().take_while(in_word).count();
     let rest = &before[..name - word];
     !rest.iter().any(|c| c.is_alphanumeric())
-}
-
-/// Where the value of the name in `name..end` starts, what's between them,
-/// and whether the value is in quotes.
-fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize, Sign, bool)> {
-    let at = |k: usize| c.get(k).copied();
-    // `<password>hunter2</password>`
-    if at(end) == Some('>') && c[end..].windows(2).any(|pair| pair == ['<', '/']) {
-        return Some((end + 1, Sign::Set, false));
-    }
-    // `token::Paren` is a name in code.
-    let path = at(end) == Some(':') && at(end + 1) == Some(':');
-    if path && at(end + 2).is_some_and(|c| in_name(c) || matches!(c, '{' | '$')) {
-        return None;
-    }
-    // `config["password"] = `, `**Password:** `
-    let mut k = end;
-    while at(k).is_some_and(|c| QUOTES.contains(c) || matches!(c, ']' | ')' | '*')) {
-        k += 1;
-    }
-    // `define('DB_PASSWORD', '...')`, but not a list of names
-    if k > end && at(k) == Some(',') {
-        let (start, _, quoted) = after_signs(c, k + 1);
-        let sign = if sets(c, name) {
-            Sign::Set
-        } else {
-            Sign::Space
-        };
-        return quoted.then_some((start, sign, quoted));
-    }
-    let (start, sign, quoted) = after_signs(c, k);
-    if sign == Sign::Set {
-        let glued = k == end && start == end + 1 + usize::from(quoted) && at(end) == Some('=');
-        let from = name - c[..name].iter().rev().take_while(|&&c| in_name(c)).count();
-        let capitals = !c[from..end].iter().any(|c| c.is_ascii_lowercase());
-        if glued && capitals {
-            return Some((start, Sign::Env, quoted));
-        }
-        return Some(after_type(c, start).unwrap_or((start, sign, quoted)));
-    }
-    if start == k {
-        return None;
-    }
-    if at(start) == Some('i') && at(start + 1) == Some('s') && !quoted {
-        let (start, _, quoted) = after_signs(c, start + 2);
-        return Some((start, Sign::Is, quoted));
-    }
-    Some((start, sign, quoted))
-}
-
-/// Skips the signs and spaces at `k`, before a value. The OCR may return
-/// some of them twice where two pieces of a row meet (`": ": "`), or read
-/// `=` as a dash and `:` as a dot. Returns where they end, `Set` if there
-/// was a `:` or `=` (`Is` for `==`) and `Space` if not, and whether they end
-/// in a quote.
-fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
-    let mut end = k;
-    let (mut set, mut quoted) = (false, false);
-    // `=`, or `==` and `!=`
-    let rest = c.get(k..).unwrap_or_default().iter();
-    let signs = rest.skip_while(|c| matches!(**c, ' ' | SOFT));
-    let signs = signs.take_while(|c| matches!(c, '=' | '!')).count();
-    while let Some(&ch) = c.get(end) {
-        let dash = ch == '-' && space(c, end + 1) && end > k;
-        let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
-        let in_word = |k: usize| c.get(k).is_some_and(|c| c.is_alphanumeric());
-        match ch {
-            ':' | '=' => (set, quoted) = (true, false),
-            '!' if !set && c.get(end + 1) == Some(&'=') => {}
-            '>' if set => {}
-            ' ' | SOFT | '•' => {}
-            '-' if dash => {}
-            '.' if space(c, end + 1) && quote(end + 2) => quoted = false,
-            // `b"..."` and `f"..."` in code
-            'b' | 'f' | 'r' | 'u' if set && !quoted && quote(end + 1) => {}
-            // A quote read twice, with a letter between: `"I"MightyMaple`
-            _ if quoted && THIN.contains(&ch) && quote(end + 1) && in_word(end + 2) => {
-                quoted = false;
-            }
-            _ if QUOTES.contains(ch) && !quoted => quoted = true,
-            _ => break,
-        }
-        end += 1;
-    }
-    let sign = match (set, signs) {
-        (false, _) => Sign::Space,
-        (true, 0 | 1) => Sign::Set,
-        (true, _) => Sign::Is,
-    };
-    (end, sign, quoted)
-}
-
-/// Whether the name that ends in the one at `name` is what a call sets, as in
-/// `define('DB_PASSWORD', ...)`.
-fn sets(c: &[char], name: usize) -> bool {
-    let before = c[..name].iter().rev().skip_while(|c| in_name(**c));
-    let call: String = before
-        .skip_while(|c| QUOTES.contains(**c) || matches!(**c, ' ' | SOFT))
-        .skip_while(|c| **c == '(')
-        .take_while(|c| in_name(**c) || **c == SOFT)
-        .filter(|c| **c != SOFT)
-        .map(char::to_ascii_lowercase)
-        .collect();
-    let call: String = call.chars().rev().collect();
-    let calls = ["define", "setenv", "putenv", "setenvironmentvariable"];
-    calls.iter().any(|name| call.ends_with(name))
-}
-
-fn in_name(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-/// Where the value starts if a type comes first at `from`, as in
-/// `password: &str = "..."`.
-fn after_type(c: &[char], from: usize) -> Option<(usize, Sign, bool)> {
-    let word = |c: &&char| c.is_ascii_alphanumeric() || matches!(c, '&' | '_' | '<' | '>');
-    let end = from + c.get(from..)?.iter().take_while(word).count();
-    let typed = end > from && space(c, end) && c.get(end + 1) == Some(&'=');
-    typed.then(|| after_signs(c, end))
-}
-
-/// The value starting at `from`. In quotes it ends at the closing one,
-/// otherwise at a space, a `;` or a closing tag. A soft space ends it before
-/// an ordinary word (see `keys`), and always in a sentence.
-fn value(c: &[char], from: usize, quoted: bool, sign: Sign) -> Range<usize> {
-    let from = from.min(c.len());
-    let rest = &c[from..];
-    if quoted {
-        // One of another kind before a letter is part of the value.
-        let open = from.checked_sub(1).map(|k| c[k]);
-        let quote = |k: &usize| QUOTES.contains(rest[*k]);
-        let inside = |k: &usize| {
-            Some(rest[*k]) != open && rest.get(k + 1).is_some_and(|c| c.is_alphanumeric())
-        };
-        let mut quotes = (0..rest.len()).filter(quote);
-        let close = quotes
-            .clone()
-            .find(|k| !inside(k))
-            .or_else(|| quotes.next());
-        let end = close.or_else(|| rest.iter().position(|&c| c == ' '));
-        return from..from + end.unwrap_or(rest.len());
-    }
-    let sentence = matches!(sign, Sign::Is | Sign::Space);
-    let mut end = from;
-    while let Some(&ch) = c.get(end) {
-        let tag = ch == '<' && c.get(end + 1) == Some(&'/');
-        let soft_end = ch == SOFT && (sentence || word_at(c, end + 1));
-        if ch == ' ' || ch == ';' || tag || soft_end {
-            break;
-        }
-        end += 1;
-    }
-    // An `_` read as a space, or spaces around a sign, before the digits a
-    // password ends in: `letmein 2026`, `Qw3rty ! 2026`.
-    let rest = c[(end + 1).min(c.len())..].iter();
-    let digits = rest.clone().filter(|c| c.is_ascii_digit()).count();
-    let mut rest = rest.filter(|c| !matches!(**c, ' ' | SOFT));
-    if end > from
-        && space(c, end)
-        && matches!(digits, 2..=6)
-        && rest.clone().count() <= 8
-        && rest.all(|c| number::digit(*c).is_some() || is_odd(*c))
-    {
-        return from..c.len();
-    }
-    // Signs after the value: the end of a sentence, a list or a call.
-    let after = |c: char| matches!(c, '.' | ',' | ':' | ')' | SOFT) || QUOTES.contains(c);
-    while end > from && after(c[end - 1]) {
-        end -= 1;
-    }
-    from..end
 }
 
 /// Whether `value` is likely a secret, by how it's written after a name.
@@ -827,9 +502,7 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
         .filter(|&&kind| kind)
         .count();
     let length = value.chars().count();
-    let word = value.trim_matches(|c: char| !c.is_alphanumeric());
-    let plain = PLAIN_WORDS.contains(&word.to_lowercase().as_str());
-    if length < 4 || plain || stands_in(value) || pair(value) {
+    if length < 4 || is_plain(value) || stands_in(value) || pair(value) {
         return false;
     }
     // A session's key is long. Its UUID is most often its number in a list.
@@ -873,149 +546,6 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
             (long || mixed || random) && !variable && (words || !of_words(value))
         }
     }
-}
-
-/// Whether `value`, in a table's column of secrets, can be one.
-pub(super) fn could_be(value: &str) -> bool {
-    let word = value.trim_matches(|c: char| !c.is_alphanumeric());
-    let plain = PLAIN_WORDS.contains(&word.to_lowercase().as_str());
-    value.chars().count() >= 4 && !plain && !stands_in(value) && !place(value)
-}
-
-/// Whether `value` is no word nor a date, but made up to be a secret.
-pub(super) fn looks_made_up(value: &str) -> bool {
-    let letter = value.contains(|c: char| c.is_alphabetic());
-    let other = value.contains(|c: char| c.is_ascii_digit() || is_odd(c));
-    letter && other && !of_words(value)
-}
-
-/// Signs that passwords have and words don't.
-pub(super) fn is_odd(c: char) -> bool {
-    "@#$%^&*!+=~".contains(c)
-}
-
-/// Whether `value` stands in for a secret: a mask (`****`), a variable
-/// (`${DB_PASSWORD}`, `%TOKEN%`), or a place to fill in (`<password>`,
-/// `your-api-key`, `Bearer ${token}`).
-pub(super) fn stands_in(value: &str) -> bool {
-    let first = value.chars().next();
-    let same = value.chars().count() > 1 && value.chars().all(|c| Some(c) == first);
-    // A variable's name is all in capitals, or has none.
-    let name = |s: &str| {
-        let one_case = !(s.contains(char::is_lowercase) && s.contains(char::is_uppercase));
-        !s.is_empty() && one_case && s.chars().all(|c| in_name(c) || c == ':')
-    };
-    let percent = value.strip_prefix('%').and_then(|v| v.strip_suffix('%'));
-    let variable = value.strip_prefix('$').is_some_and(name) || percent.is_some_and(name);
-    let place = ["<", "${", "$(", "{", "["]
-        .iter()
-        .any(|s| value.starts_with(s));
-    let mask = value.contains(['•', '●', '∙']) || value.contains("***") || value.contains("...");
-    let your = value.to_ascii_lowercase().starts_with("your");
-    let part = ["%s", "${"].iter().any(|s| value.contains(s));
-    same || variable || place || mask || your || part
-}
-
-/// Whether `value` is a name and value of its own: `KEY=...`.
-pub(super) fn pair(value: &str) -> bool {
-    value
-        .trim_start_matches('(')
-        .split_once('=')
-        .is_some_and(|(name, rest)| rest.contains(|c| c != '=') && name.chars().all(in_name))
-}
-
-/// Whether an unquoted `value` is code or a place: a call, a type
-/// (`Option<Token>`, `&'static`), a field (`config.password`, `$user->pass`),
-/// a constant (`MAX_PATH`, `0x04`, `16u32`), a path or a link.
-fn code(value: &str) -> bool {
-    // What a sign or an opening bracket is in front of is a name.
-    let (refers, value) = match value.trim_start_matches('(') {
-        inner if inner.starts_with(['&', '*', '$', '@', '\\']) => {
-            (true, inner[1..].trim_start_matches('\''))
-        }
-        inner => (inner.len() < value.len(), inner),
-    };
-    let name_end = value
-        .find(|c: char| !in_name(c) && c != '.')
-        .unwrap_or(value.len());
-    let (name, rest) = value.split_at(name_end);
-    let digit = name.contains(|c: char| c.is_ascii_digit());
-    let after = |signs: &[&str]| name_end > 0 && signs.iter().any(|sign| rest.starts_with(sign));
-    let call = after(&["(", "[", "!(", "![", "!{", "::", "->"]) || (refers && after(&["{", "\\"]));
-    let inner = rest.strip_prefix('<');
-    let generic = name_end > 0
-        && inner.is_some_and(|t| t.starts_with(|c: char| c.is_alphabetic() || "&'$*".contains(c)));
-    let slice = refers && value.starts_with('[');
-    let last = name.rsplit('.').next().unwrap_or_default();
-    // `settings.oauth2_token`, but not `winter.2026`
-    let snake = last.contains('_') && !value.contains(|c: char| c.is_uppercase());
-    let dotted = name.contains('.');
-    let field = rest.is_empty() && ((refers || dotted) && !digit || dotted && snake);
-    // Codes to type in have digits in every part: `AB12_CD34`.
-    let parts: Vec<&str> = last.split('_').filter(|part| !part.is_empty()).collect();
-    let capitals = |part: &&str| part.len() > 2 && part.chars().all(|c| c.is_ascii_uppercase());
-    let constant = rest.is_empty()
-        && last.contains('_')
-        && !last.contains(|c: char| c.is_ascii_lowercase())
-        && parts.iter().any(capitals);
-    let hex = value.strip_prefix("0x").unwrap_or_default();
-    let hex = matches!(hex.len(), 1..=8) && hex.chars().all(|c| c.is_ascii_hexdigit());
-    let number = hex || number_type(value);
-    let link = ["http://", "https://"].iter().any(|s| value.starts_with(s)) || value.contains("](");
-    let name = call || generic || slice || field || constant;
-    name || number || link || value.starts_with('/') || place(value)
-}
-
-/// Whether `value` is a type of number, or a number with its type:
-/// `uint64_t`, `1024u32`, `-5_000i64`, `4096UL`.
-fn number_type(value: &str) -> bool {
-    let value = value.to_ascii_lowercase();
-    let digit = |c: char| c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
-    let kind = value.trim_start_matches(digit);
-    let counted = value.starts_with(|c: char| c.is_ascii_digit() || c == '-');
-    let name = kind.trim_end_matches("_t").trim_end_matches(digit);
-    let bits = &kind.trim_end_matches("_t")[name.len()..];
-    let sized = matches!(bits, "8" | "16" | "32" | "64" | "128");
-    match name {
-        "i" | "u" | "f" | "int" | "uint" | "float" => sized || (counted && kind == "u"),
-        "isize" | "usize" => bits.is_empty(),
-        "l" | "ll" | "ul" | "ull" => counted && bits.is_empty(),
-        _ => false,
-    }
-}
-
-/// Whether `value` is an option of a command, as in ``Pass `--target` ``.
-fn is_option(value: &str) -> bool {
-    let name = value.strip_prefix("--").or_else(|| value.strip_prefix('-'));
-    let name = name.and_then(|name| name.split(['=', ':']).next());
-    name.is_some_and(|name| {
-        name.starts_with(|c: char| c.is_ascii_lowercase())
-            && !name.contains(|c: char| c.is_ascii_uppercase())
-    })
-}
-
-/// Whether `value` is a path or a server: `/home/dana`, `~/.ssh`, `C:\\Users`,
-/// `localhost:8080`.
-fn place(value: &str) -> bool {
-    let home = ["~/", "./", "../"].iter().any(|s| value.starts_with(s));
-    let root = value.starts_with('/') && value.matches('/').count() > 1;
-    let server = value.split_once(':').is_some_and(|(host, port)| {
-        let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
-        (host == "localhost" || host.contains('.') && host.chars().all(name))
-            && matches!(port.len(), 2..=5)
-            && port.chars().all(|c| c.is_ascii_digit())
-    });
-    home || root || server || value.get(1..3) == Some(":\\")
-}
-
-/// Whether `value` is a name made of words and numbers: `my-tls-cert-2026`.
-fn of_words(value: &str) -> bool {
-    let parts: Vec<&str> = value.split(['-', '_', '.']).collect();
-    parts.len() >= 3
-        && parts.iter().all(|part| {
-            let word = part.chars().all(|c| c.is_ascii_lowercase());
-            word || part.chars().all(|c| c.is_ascii_digit())
-        })
 }
 
 /// The password in `admin 10.0.0.1 / hunter2`, as people note them down,
