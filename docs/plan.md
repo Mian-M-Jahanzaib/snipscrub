@@ -49,12 +49,13 @@ Last measured (2027-01-01, 1x, both passes with the line model):
 | covered by the rules | 100% of 39 | 99% | 99% |
 | look-alikes the rules mark | none labeled | 1 of 908 | 1 of 1,411 |
 | look-alikes hidden by `clean` | none labeled | 1 of 908 | 1 of 1,411 |
-| still show after `clean` | 0 | 0 | 33 |
+| still show after `clean` | 0 | 0 | 29 |
 | half hidden after `clean` | 0 | 2 | 14 |
 | time to read an image (median / slowest) | 160 / 366 ms | 295 / 2013 ms | 271 / 1626 ms |
 | time to clean an image (median / slowest) | 339 / 800 ms | 416 / 2594 ms | 386 / 2199 ms |
 
 - The rules have been fixed for what they missed in the sample and in set 1, but not in set 9. Only set 9 says how they do on screenshots they haven't seen.
+- What still shows and the look-alikes were counted again after lines that lack their value got a second reading ([0031](decisions/0031-lines-that-lack-their-value-are-read-again.md)). The other rows are from just before that.
 - Set 9 (`generate --seed 9 --count 400`) also has the newer kinds of screens, with values that wrap and with many ways to write a password down ([0020](decisions/0020-a-line-can-say-theres-a-password.md)). Each row of a value that wraps counts as a value, and they're 18 of the 46 the rules miss there.
 - Set 1 was made before those (`--seed 1`), and the same seed gives other pages now.
 - On battery, the same laptop takes about three times as long: 971 / 7294 ms to read an image of set 1, and 1367 / 8616 ms to clean one.

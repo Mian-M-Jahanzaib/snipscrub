@@ -16,6 +16,7 @@ use windows::Security::Cryptography::CryptographicBuffer;
 
 use std::ops::Range;
 
+use crate::detect::again;
 use crate::ink::{InkMap, ink_box, luma};
 use crate::model::{LineModel, ModelError, Strips};
 use crate::{Line, Pass, Reading, Rect, Word};
@@ -191,6 +192,10 @@ impl Reader {
         if let Some(model) = &self.model {
             for line in &mut lines {
                 if let Some(better) = read_code_runs(model, image, line, &known, painted, strips)? {
+                    known.extend(better.words.iter().map(|w| w.rect));
+                    *line = better;
+                }
+                if let Some(better) = read_named(model, image, line, painted, strips)? {
                     known.extend(better.words.iter().map(|w| w.rect));
                     *line = better;
                 }
@@ -406,6 +411,36 @@ fn read_code_runs(
         words,
         pass: Pass::CodeLine,
     }))
+}
+
+/// The line model's reading of a whole line that says something private is on
+/// it while no rule finds that, if it's better: in small code fonts, Windows
+/// OCR reads some `Password` as `Passinrd` and some digits as letters.
+fn read_named(
+    model: &LineModel,
+    image: &RgbaImage,
+    line: &Line,
+    painted: &[Rect],
+    strips: &mut Strips,
+) -> Result<Option<Line>, ReadError> {
+    let Some(text) = bounds(line.words.iter().map(|w| w.rect)) else {
+        return Ok(None);
+    };
+    let right = image.width() as f32;
+    // A name whose value is painted over lacks it too.
+    let row = Rect {
+        width: right - text.x,
+        ..text
+    };
+    if painted.iter().any(|p| p.overlap_area(&row) > 0.0) || !again::lacks_value(line) {
+        return Ok(None);
+    }
+    let words = read_run(model, image, &line.words, &text, 0.0, right, strips)?;
+    let better = words.map(|words| Line {
+        words,
+        pass: Pass::CodeLine,
+    });
+    Ok(better.filter(|better| again::has_value(line, better)))
 }
 
 /// The line model's reading of one run of words, if the model is sure of it

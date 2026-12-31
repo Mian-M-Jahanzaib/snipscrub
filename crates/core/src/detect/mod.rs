@@ -18,8 +18,10 @@
 //! cells or its header say is sensitive), `near` (passwords that only their
 //! looks and the rest of the line give away) and `word_list` (the user's own
 //! words). `between` reads what stands between a name and its value, `looks`
-//! judges a value by itself, and `number` reads digits.
+//! judges a value by itself, and `number` reads digits. `again` tells the read
+//! step which lines to read again.
 
+pub(crate) mod again;
 mod between;
 mod card;
 mod clean;
