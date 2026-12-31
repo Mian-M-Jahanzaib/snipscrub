@@ -14,7 +14,9 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 
 | Path | What it does |
 |---|---|
-| `src-tauri/src/main.rs` | the tray icon and its menu, opening the window, staying in the tray when it closes, and cleaning a picture for the watch |
+| `src-tauri/src/main.rs` | the tray icon and its menu, staying in the tray when the window closes, and cleaning a picture for the watch |
+| `src-tauri/src/window.rs` | opens the window, or shows the one there is |
+| `src-tauri/src/engine.rs` | sets up the web view's engine: off the network, with its crash reports deleted |
 | `src-tauri/src/watch.rs` | the watch on the clipboard: has each picture checked, and swaps it or takes it off |
 | `src-tauri/src/clipboard.rs` | reads the picture on the clipboard, and puts another in its place |
 | `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
@@ -30,7 +32,7 @@ What happens in the app:
 2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. A picture that can't be checked is taken off too.
 3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
 4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
-5. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it.
+5. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
 6. Starting the app again opens the window of the copy that's running, and the new one ends.
 
 ## Run

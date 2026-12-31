@@ -12,8 +12,10 @@
 #[cfg(test)]
 mod apart;
 mod clipboard;
+mod engine;
 mod only_copy;
 mod watch;
+mod window;
 
 use std::error::Error;
 use std::process;
@@ -25,16 +27,14 @@ use snipscrub_core::detect::WordList;
 use snipscrub_core::read::Reader;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Runtime};
+use windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
 use clipboard::Picture;
 use only_copy::OnlyCopy;
 use watch::{News, Outcome, Watch};
-
-/// The label Tauri knows the window by.
-const WINDOW: &str = "main";
 
 /// Menu item ids.
 const OPEN: &str = "open";
@@ -44,28 +44,23 @@ const QUIT: &str = "quit";
 /// The longest text Windows shows for an icon.
 const TOOLTIP: usize = 127;
 
-/// Keeps the web view's engine off the network. Left alone, WebView2 connects
-/// to Microsoft seconds after the window opens (docs/decisions/0011).
-const BROWSER_ARGS: &str = concat!(
-    // The first three are off in every Tauri app, but setting any argument
-    // replaces Tauri's own. The last two sign in with the Windows account.
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-    ",msOneAuthWAM,msForceOneAuthWAM",
-    " --disable-background-networking",
-    // No name but this PC's own, where `tauri dev` serves the page, resolves.
-    " --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost\"",
-);
-
 fn main() {
     if let Err(error) = run() {
-        // There's no console to print it to, and an icon isn't missed soon.
-        let text = HSTRING::from(format!("SnipScrub couldn't start: {error}"));
-        unsafe { MessageBoxW(None, &text, w!("SnipScrub"), MB_ICONERROR) };
+        // Otherwise nobody knows: an icon isn't missed soon.
+        complain(&format!("SnipScrub couldn't start: {error}"));
         process::exit(1);
     }
 }
 
+/// Shows an error: there's no console to print it to.
+fn complain(error: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(error), w!("SnipScrub"), MB_ICONERROR) };
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
+    // The app keeps copied pictures in its memory. If it crashes, Windows may
+    // send a report to Microsoft, which mustn't hold them.
+    unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)? };
     // If there's another copy, that one opens its window now.
     let Some(only_copy) = OnlyCopy::new()? else {
         return Ok(());
@@ -83,7 +78,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     })?;
     app.manage(watch);
     let handle = app.handle().clone();
-    only_copy.when_another_starts(move || open_window_soon(&handle));
+    only_copy.when_another_starts(move || window::open_soon(&handle));
 
     app.run(|_, event| {
         // Closing the last window asks to exit without a code: stay in the
@@ -168,7 +163,7 @@ fn add_tray_icon<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Tray<R>> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            OPEN => open_window_soon(app),
+            OPEN => window::open_soon(app),
             BRING_BACK => app.state::<Watch>().bring_back(),
             QUIT => app.exit(0),
             _ => {}
@@ -180,7 +175,7 @@ fn add_tray_icon<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Tray<R>> {
                 ..
             } = event
             {
-                open_window_soon(tray.app_handle());
+                window::open_soon(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -192,44 +187,12 @@ fn add_tray_icon<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Tray<R>> {
     })
 }
 
-/// Opens the window from another thread: building one inside an event handler
-/// can deadlock on Windows (see `WebviewWindowBuilder::new`).
-fn open_window_soon<R: Runtime>(app: &AppHandle<R>) {
-    let app = app.clone();
-    std::thread::spawn(move || {
-        if let Err(error) = open_window(&app) {
-            eprintln!("couldn't open the window: {error}");
-        }
-    });
-}
-
-/// Shows the window, creating it if it's closed.
-fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(WINDOW) {
-        window.unminimize()?;
-        window.show()?;
-        return window.set_focus();
-    }
-    WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
-        .title("SnipScrub")
-        .inner_size(440.0, 280.0)
-        .resizable(false)
-        .maximizable(false)
-        .center()
-        .additional_browser_args(BROWSER_ARGS)
-        // Browsing data stays in memory, never in the web view's folder on disk.
-        .incognito(true)
-        .build()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
     use image::{Rgba, RgbaImage};
-    use tauri::test::{mock_builder, mock_context, noop_assets};
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW,
         DIB_RGB_COLORS, GdiFlush, LOGFONTW, PatBlt, SelectObject, TextOutW, WHITENESS,
@@ -239,20 +202,6 @@ mod tests {
     use crate::apart::apart;
     use crate::clipboard::Open;
     use crate::watch::hidden_window;
-
-    #[test]
-    fn opening_twice_keeps_one_window() {
-        let app = mock_builder()
-            .build(mock_context(noop_assets()))
-            .expect("mock app");
-        assert!(app.get_webview_window(WINDOW).is_none());
-
-        open_window(app.handle()).expect("first open");
-        open_window(app.handle()).expect("second open");
-
-        assert_eq!(app.webview_windows().len(), 1);
-        assert!(app.get_webview_window(WINDOW).is_some());
-    }
 
     /// Everything but the icon. Needs ONNX Runtime: run with
     /// `cargo test -p snipscrub-app -- --ignored` and `SNIPSCRUB_ONNXRUNTIME`
