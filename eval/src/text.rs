@@ -141,17 +141,9 @@ fn marks_in(text: &str, file: usize, wrap: Option<usize>) -> (usize, Vec<Mark>) 
     let mut count = 0;
     let mut marks = Vec::new();
     for screen in all.chunks(ROWS) {
-        let lines: Vec<Line> = screen
-            .iter()
-            .enumerate()
-            .map(|(row, line)| lay_out(&line.text, row))
-            .filter(|line| !line.words.is_empty())
-            .collect();
-        count += lines.len();
-        let reading = Reading {
-            lines,
-            ..Reading::default()
-        };
+        let rows: Vec<&str> = screen.iter().map(|row| row.text.as_str()).collect();
+        let reading = reading(&rows);
+        count += reading.lines.len();
         for found in detect(&reading, &WordList::default()) {
             let top = found.rects.first().map_or(0.0, |rect| rect.y);
             let row = ((top / ROW).round() as usize).min(screen.len() - 1);
@@ -168,6 +160,16 @@ fn marks_in(text: &str, file: usize, wrap: Option<usize>) -> (usize, Vec<Mark>) 
         }
     }
     (count, marks)
+}
+
+/// What's read of a screen with these rows if nothing is misread.
+pub fn reading(rows: &[&str]) -> Reading {
+    let lines = rows.iter().enumerate();
+    let lines = lines.map(|(row, text)| lay_out(text, row));
+    Reading {
+        lines: lines.filter(|line| !line.words.is_empty()).collect(),
+        ..Reading::default()
+    }
 }
 
 /// The rows that line `n` of a file takes up.

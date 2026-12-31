@@ -2,13 +2,15 @@
 //! and a plain text editor.
 
 use super::*;
-use super::{commands, files};
+use super::{commands, files, lines};
 
 /// What the code editor has open.
 pub enum File {
     Env,
     Config,
     Key,
+    /// Code and settings with a password in each of many forms.
+    Source,
     /// Ordinary code with nothing sensitive in it.
     Code,
     /// The exact versions of a project's packages: nothing sensitive either.
@@ -99,6 +101,7 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
         File::Env => (".env", "", "Properties", env_file(f)),
         File::Config => config_file(f),
         File::Key => key_file(f),
+        File::Source => lines::source(f),
         File::Code => code_file(f),
         File::Lock => files::lock_file(f),
     };
@@ -1042,6 +1045,8 @@ fn rust_code(f: &mut Fake) -> Vec<Vec<Tok>> {
 pub enum Session {
     /// Commands that print or take secrets, among harmless ones.
     Commands,
+    /// Commands with a password in them, as they're typed.
+    Typed,
     /// Only harmless commands.
     Build,
     /// An app's log scrolling by.
@@ -1218,6 +1223,10 @@ pub fn terminal(f: &mut Fake, session: Session) -> Page {
             for block in blocks {
                 lines.extend(block(f, &prompt));
             }
+        }
+        Session::Typed => {
+            let commands = lines::commands(f, shell).into_iter();
+            lines.extend(commands.map(|command| prompt.line(command)));
         }
         Session::Logs => lines.extend(tail_log(f, &prompt)),
     }
@@ -1925,7 +1934,7 @@ const NOTEPAD_CSS: &str = r#"
 .np-status .r { margin-left: auto; border-left: 1px solid var(--border); }
 "#;
 
-pub fn notepad(f: &mut Fake, sensitive: bool) -> Page {
+pub(super) fn notepad(f: &mut Fake, about: About) -> Page {
     let palette = &NOTEPAD_PALETTES[f.below(NOTEPAD_PALETTES.len())];
     let font = f.pick(&[
         "Consolas",
@@ -1940,13 +1949,18 @@ pub fn notepad(f: &mut Fake, sensitive: bool) -> Page {
     let font_px: f32 = f.pick(&[13.33, 14.67, 14.67, 14.67, 16.0, 18.67]);
     let line_px = (font_px * 1.32).round();
 
-    let mut blocks = if sensitive {
-        secret_notes(f)
-    } else {
-        harmless_notes(f)
+    let mut blocks = match about {
+        About::Secrets => secret_notes(f),
+        About::Logins => {
+            let messages = lines::messages(f).into_iter();
+            messages.map(|line| vec![line]).collect()
+        }
+        About::Nothing => harmless_notes(f),
     };
     f.shuffle(&mut blocks);
-    blocks.truncate(f.between(3, 5));
+    if about != About::Logins {
+        blocks.truncate(f.between(3, 5));
+    }
     let mut lines: Vec<Vec<Tok>> = Vec::new();
     if f.chance(0.5) {
         let heading = f.pick(&["misc", "keep", "notes", "stuff to remember", "IMPORTANT"]);

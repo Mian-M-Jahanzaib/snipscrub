@@ -372,7 +372,7 @@ const CHANNELS: &[&str] = &[
 const SECRET_MESSAGES: usize = 9;
 const CASUAL_MESSAGES: usize = 10;
 
-pub fn chat(f: &mut Fake, sensitive: bool) -> Page {
+pub(super) fn chat(f: &mut Fake, about: About) -> Page {
     let palette = &UI_PALETTES[f.below(UI_PALETTES.len())];
     let font = f.pick(UI_FONTS);
     let font_px: f32 = f.pick(&[13.0, 14.0, 15.0]);
@@ -381,28 +381,18 @@ pub fn chat(f: &mut Fake, sensitive: bool) -> Page {
     let people: Vec<String> = (0..4).map(|_| f.person()).collect();
     let mut marks = Marks::default();
 
-    let mut kinds: Vec<(bool, usize)> = Vec::new();
-    let mut casual: Vec<usize> = (0..CASUAL_MESSAGES).collect();
-    f.shuffle(&mut casual);
-    if sensitive {
-        let mut secret: Vec<usize> = (0..SECRET_MESSAGES).collect();
-        f.shuffle(&mut secret);
-        kinds.extend(secret[..f.between(2, 4)].iter().map(|&k| (true, k)));
-        kinds.extend(casual[..f.between(2, 4)].iter().map(|&k| (false, k)));
-    } else {
-        kinds.extend(casual[..f.between(4, 8)].iter().map(|&k| (false, k)));
-    }
-    f.shuffle(&mut kinds);
-
+    let texts = match about {
+        About::Logins => {
+            let messages = lines::messages(f);
+            let texts = messages.iter().map(|line| render(line, &mut marks));
+            texts.collect()
+        }
+        _ => chat_messages(f, &mut marks, about == About::Secrets),
+    };
     let mut messages = String::new();
     let hour = f.between(8, 16);
     let mut minute = f.below(30);
-    for (secret, kind) in kinds {
-        let text = if secret {
-            secret_message(f, &mut marks, kind)
-        } else {
-            casual_message(f, &mut marks, kind)
-        };
+    for text in texts {
         let who = &people[f.below(people.len())];
         minute = (minute + f.between(1, 6)).min(59);
         let shown_hour = if hour > 12 { hour - 12 } else { hour };
@@ -457,6 +447,31 @@ pub fn chat(f: &mut Fake, sensitive: bool) -> Page {
         &body,
         marks,
     )
+}
+
+/// A few messages, some of them with something to hide if they're `sensitive`.
+fn chat_messages(f: &mut Fake, marks: &mut Marks, sensitive: bool) -> Vec<String> {
+    let mut kinds: Vec<(bool, usize)> = Vec::new();
+    let mut casual: Vec<usize> = (0..CASUAL_MESSAGES).collect();
+    f.shuffle(&mut casual);
+    if sensitive {
+        let mut secret: Vec<usize> = (0..SECRET_MESSAGES).collect();
+        f.shuffle(&mut secret);
+        kinds.extend(secret[..f.between(2, 4)].iter().map(|&k| (true, k)));
+        kinds.extend(casual[..f.between(2, 4)].iter().map(|&k| (false, k)));
+    } else {
+        kinds.extend(casual[..f.between(4, 8)].iter().map(|&k| (false, k)));
+    }
+    f.shuffle(&mut kinds);
+    let mut messages = Vec::new();
+    for (secret, kind) in kinds {
+        messages.push(if secret {
+            secret_message(f, marks, kind)
+        } else {
+            casual_message(f, marks, kind)
+        });
+    }
+    messages
 }
 
 fn secret_message(f: &mut Fake, marks: &mut Marks, kind: usize) -> String {

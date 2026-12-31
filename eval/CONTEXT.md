@@ -37,7 +37,7 @@ To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `
 | `src/clean.rs` | `clean`: runs the whole pipeline and writes the report |
 | `src/text.rs` | `text`: runs the rules on text files and lists what they mark |
 | `src/generate.rs` | `generate`: renders the pages with Edge and writes the labels |
-| `src/pages/` | the page templates: `code.rs` (editor, terminal, Notepad), `office.rs` (mail, chat, browser, spreadsheet, settings), `tools.rs` (shared logins, API client, database, developer tools, router, build log, new key, password manager, invitation); `files.rs` and `commands.rs` hold more files for the editor and commands for the terminal |
+| `src/pages/` | the page templates: `code.rs` (editor, terminal, Notepad), `office.rs` (mail, chat, browser, spreadsheet, settings), `tools.rs` (shared logins, API client, database, developer tools, router, build log, new key, password manager, invitation); `files.rs` and `commands.rs` hold more files for the editor and commands for the terminal, and `lines.rs` the many ways a password is written down: in commands, code, settings, SQL and messages |
 | `src/fake.rs` | fake values that look real: reserved example domains, documentation IP ranges, test card numbers, key formats with random bodies |
 | `src/fuzzy.rs` | approximate text matching for scoring |
 | `src/draw.rs` | the `--draw` pictures |

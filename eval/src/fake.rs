@@ -675,6 +675,12 @@ impl Fake {
         }
     }
 
+    /// A random token as many services make them, with no known format.
+    pub fn token(&mut self) -> String {
+        let len = self.between(24, 44);
+        self.chars(ALNUM, len)
+    }
+
     /// One of the random phrases a WordPress site signs its cookies with.
     pub fn phrase(&mut self) -> String {
         let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_[]{}<>~`+=,.;:/?|";

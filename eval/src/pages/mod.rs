@@ -6,6 +6,7 @@
 mod code;
 mod commands;
 mod files;
+mod lines;
 mod office;
 mod tools;
 
@@ -81,6 +82,12 @@ pub const TEMPLATES: &[&str] = &[
     "password_manager",
     "invite",
     "terminal",
+    "terminal_typed",
+    "editor_source",
+    "chat_logins",
+    "terminal_typed",
+    "editor_source",
+    "notepad_logins",
     "editor_code",
     "terminal_build",
     "notepad_todo",
@@ -99,16 +106,20 @@ pub fn build(template: &'static str, f: &mut Fake) -> Page {
         "editor_env" => code::editor(f, code::File::Env),
         "editor_config" => code::editor(f, code::File::Config),
         "editor_key" => code::editor(f, code::File::Key),
+        "editor_source" => code::editor(f, code::File::Source),
         "editor_code" => code::editor(f, code::File::Code),
         "editor_lock" => code::editor(f, code::File::Lock),
         "terminal" => code::terminal(f, code::Session::Commands),
+        "terminal_typed" => code::terminal(f, code::Session::Typed),
         "terminal_build" => code::terminal(f, code::Session::Build),
         "logs" => code::terminal(f, code::Session::Logs),
-        "notepad" => code::notepad(f, true),
-        "notepad_todo" => code::notepad(f, false),
+        "notepad" => code::notepad(f, About::Secrets),
+        "notepad_logins" => code::notepad(f, About::Logins),
+        "notepad_todo" => code::notepad(f, About::Nothing),
         "mail" => office::mail(f),
-        "chat" => office::chat(f, true),
-        "chat_casual" => office::chat(f, false),
+        "chat" => office::chat(f, About::Secrets),
+        "chat_logins" => office::chat(f, About::Logins),
+        "chat_casual" => office::chat(f, About::Nothing),
         "form" => office::form(f),
         "console" => office::console(f),
         "spreadsheet" => office::spreadsheet(f, true),
@@ -128,6 +139,17 @@ pub fn build(template: &'static str, f: &mut Fake) -> Page {
     };
     page.template = template;
     page
+}
+
+/// What notes and messages are about.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    /// Keys, cards, phone numbers and other things to hide.
+    Secrets,
+    /// Passwords and links that let someone in, in many wordings.
+    Logins,
+    /// Nothing to hide.
+    Nothing,
 }
 
 /// One page, ready to render.
