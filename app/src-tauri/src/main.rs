@@ -23,8 +23,8 @@ const WINDOW: &str = "main";
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 
-/// Keeps the web view's engine off the network (docs/decisions/0007). Left
-/// alone, WebView2 connects to Microsoft seconds after the window opens.
+/// Keeps the web view's engine off the network. Left alone, WebView2 connects
+/// to Microsoft seconds after the window opens (docs/decisions/0011).
 const BROWSER_ARGS: &str = concat!(
     // The first three are off in every Tauri app, but setting any argument
     // replaces Tauri's own. The last two sign in with the Windows account.

@@ -1,6 +1,6 @@
 # Checks the built tray app the way a user would use it: the icon, its menu, the
 # window, closing it, and Quit. While the window is open it also watches for
-# network connections, which there must be none of (docs/decisions/0007).
+# network connections, which there must be none of (docs/decisions/0007, 0011).
 #
 # Run it with `npm run check` after `npm run tauri build`. It takes about half a
 # minute, and only touches windows and processes of the copy it starts.

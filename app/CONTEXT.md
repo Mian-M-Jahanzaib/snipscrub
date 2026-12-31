@@ -5,7 +5,7 @@ One job: run SnipScrub in the notification area and show its window. So far that
 ## Inputs
 
 - Nothing from the user yet. It's built together with the pipeline in [crates/core](../crates/core/CONTEXT.md) but doesn't call it.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`.
 
@@ -42,7 +42,7 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 ## Outputs
 
 - `target\release\snipscrub-app.exe`. There's no installer yet (M4), and `bundle` is off in `tauri.conf.json`: Tauri downloads its installer tools the first time it makes one.
-- On the user's PC, once the window has been opened: `%LOCALAPPDATA%\io.github.mian-m-jahanzaib.snipscrub`, the web view engine's folder. Nothing the window shows is saved there.
+- On the user's PC, once the window has been opened: `%LOCALAPPDATA%\io.github.mian-m-jahanzaib.snipscrub`, the web view engine's folder. Nothing the window shows is saved there ([0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md)).
 
 ## Adding to it
 

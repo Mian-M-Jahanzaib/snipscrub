@@ -9,10 +9,12 @@ SnipScrub is in early development, so the shape of things still changes week to 
 3. Clone the repo, then run the checks:
 
 ```
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
 ```
+
+The tray app also needs [Node](https://nodejs.org) 22.12 or later: see [app/CONTEXT.md](app/CONTEXT.md).
 
 [AGENTS.md](AGENTS.md) maps the repo, and every folder's `CONTEXT.md` explains what that folder does.
 

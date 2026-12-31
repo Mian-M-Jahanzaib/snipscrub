@@ -38,10 +38,10 @@ Every folder has a `CONTEXT.md`: what it reads, what it does, what it writes, ho
 
 ```
 cargo build --release
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Reading text needs `onnxruntime.dll` next to the built program: see [crates/core/CONTEXT.md](crates/core/CONTEXT.md).
+The first builds everything but the tray app, which is built with npm: see [app/CONTEXT.md](app/CONTEXT.md). Reading text needs `onnxruntime.dll` next to the built program: see [crates/core/CONTEXT.md](crates/core/CONTEXT.md).
 
 The structure follows the Interpretable Context Methodology (ICM): small routing files, one job per folder, and a check at the end of every step.
