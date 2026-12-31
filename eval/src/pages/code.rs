@@ -2,6 +2,7 @@
 //! and a plain text editor.
 
 use super::*;
+use super::{commands, files};
 
 /// What the code editor has open.
 pub enum File {
@@ -10,6 +11,8 @@ pub enum File {
     Key,
     /// Ordinary code with nothing sensitive in it.
     Code,
+    /// The exact versions of a project's packages: nothing sensitive either.
+    Lock,
 }
 
 struct Palette {
@@ -74,6 +77,9 @@ const EDITOR_CSS: &str = r#"
 .l { height: var(--lh); line-height: var(--lh); white-space: pre; }
 .l.cur { background: var(--cur); }
 .n { display: inline-block; width: 64px; padding-right: 22px; text-align: right; color: var(--gut); }
+.wrap .l { display: flex; height: auto; min-height: var(--lh); }
+.wrap .n { flex: none; }
+.wrap .t { flex: 1; min-width: 0; padding-right: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mini { width: 70px; flex: none; padding-top: 2px; opacity: .5; }
 .mini b { display: block; height: 2px; margin: 0 0 2px 6px; background: var(--fg); }
 .statusbar { height: 22px; flex: none; background: var(--status); color: var(--statusfg); font: 12px "Segoe UI"; display: flex; gap: 16px; padding: 0 10px; align-items: center; white-space: nowrap; }
@@ -94,6 +100,7 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
         File::Config => config_file(f),
         File::Key => key_file(f),
         File::Code => code_file(f),
+        File::Lock => files::lock_file(f),
     };
 
     // A quarter of the time, only the code: a snip of part of the window.
@@ -104,6 +111,7 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
     let minimap = !snip && f.chance(0.4);
     let tabs = !snip || f.chance(0.5);
     let crumbs = !snip && f.chance(0.6);
+    let wrap = f.chance(0.3);
 
     let longest = lines.iter().map(|l| width_in_chars(l)).max().unwrap_or(0) as f32;
     let text_px = longest * font_px * MONO_ADVANCE + 64.0 + 40.0;
@@ -112,14 +120,16 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
         .filter(|(on, _)| *on)
         .map(|(_, px)| px)
         .sum::<f32>();
-    let width = if snip {
+    let width = if wrap {
+        chrome_px + f.pick(&[480.0, 600.0, 720.0, 900.0])
+    } else if snip {
         text_px.max(560.0)
     } else {
         (chrome_px + text_px).max(f.pick(&[1100.0, 1280.0, 1440.0]))
     };
     let height = if snip {
         let shown = lines.len().min(f.between(12, 30)) as f32;
-        shown * line_px + if tabs { 35.0 } else { 0.0 } + 12.0
+        shown * line_px * if wrap { 1.4 } else { 1.0 } + if tabs { 35.0 } else { 0.0 } + 12.0
     } else {
         f.pick(&[640.0, 720.0, 800.0, 900.0])
     };
@@ -147,6 +157,13 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
             r#"<div class="l{cur}"><span class="n">{}</span>"#,
             first_number + i
         );
+        if wrap {
+            // The rows after a line's first start where its text does.
+            let indent = indent(line);
+            code += &format!(
+                r#"<div class="t" style="padding-left:{indent}ch;text-indent:-{indent}ch">"#
+            );
+        }
         for tok in line {
             if let Tok::Mark(class, label, text) = tok {
                 let class = if selected == Some(mark_i) {
@@ -160,7 +177,7 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
                 code += &tok.html(&mut marks);
             }
         }
-        code += "</div>";
+        code += if wrap { "</div></div>" } else { "</div>" };
     }
 
     let mut body = String::from(r#"<div class="app editor">"#);
@@ -196,7 +213,8 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
         };
         body += &format!(r#"<div class="crumbs">{}</div>"#, esc(&path));
     }
-    body += &format!(r#"<div class="code"><div class="lines">{code}</div>"#);
+    let wrap = if wrap { " wrap" } else { "" };
+    body += &format!(r#"<div class="code"><div class="lines{wrap}">{code}</div>"#);
     if minimap {
         body += r#"<div class="mini">"#;
         for line in &lines {
@@ -227,6 +245,12 @@ pub fn editor(f: &mut Fake, file: File) -> Page {
         font_px,
     };
     finish(look, size, &style, &body, marks)
+}
+
+/// How many spaces a line starts with.
+fn indent(line: &[Tok]) -> usize {
+    let text: String = line.iter().map(Tok::text).collect();
+    text.len() - text.trim_start_matches(' ').len()
 }
 
 fn round_up(px: f32) -> u32 {
@@ -445,22 +469,28 @@ fn env_file(f: &mut Fake) -> Vec<Vec<Tok>> {
 }
 
 /// Name, folder, language and lines of a settings file.
-type Opened = (&'static str, &'static str, &'static str, Vec<Vec<Tok>>);
+pub(super) type Opened = (&'static str, &'static str, &'static str, Vec<Vec<Tok>>);
 
 fn config_file(f: &mut Fake) -> Opened {
-    match f.below(4) {
+    match f.below(10) {
         0 => ("production.yaml", "config", "YAML", yaml_file(f)),
         1 => ("appsettings.json", "", "JSON", json_file(f)),
         2 => ("settings.py", "app", "Python", python_file(f)),
-        _ => ("config.js", "src", "JavaScript", js_file(f)),
+        3 => ("config.js", "src", "JavaScript", js_file(f)),
+        4 => files::aws_credentials(f),
+        5 => files::wp_config(f),
+        6 => files::properties(f),
+        7 => files::tfvars(f),
+        8 => files::compose(f),
+        _ => files::kube_secret(f),
     }
 }
 
-fn quoted(value: Tok) -> Vec<Tok> {
+pub(super) fn quoted(value: Tok) -> Vec<Tok> {
     vec![t("str", "\""), value, t("str", "\"")]
 }
 
-fn yaml(depth: usize, key: &str, value: Vec<Tok>) -> Vec<Tok> {
+pub(super) fn yaml(depth: usize, key: &str, value: Vec<Tok>) -> Vec<Tok> {
     let mut line = vec![t("", "  ".repeat(depth)), t("key", key), t("", ":")];
     if !value.is_empty() {
         line.push(t("", " "));
@@ -618,7 +648,7 @@ fn json_file(f: &mut Fake) -> Vec<Vec<Tok>> {
 
 /// Puts a comma after every member that another member follows: after any
 /// line that doesn't open an object, unless the next line closes one.
-fn add_json_commas(lines: &mut [Vec<Tok>]) {
+pub(super) fn add_json_commas(lines: &mut [Vec<Tok>]) {
     let opens = |line: &[Tok]| line.last().is_some_and(|tok| tok.text().ends_with('{'));
     let closes = |line: &[Tok]| line.len() == 1 && line[0].text().trim_start().starts_with('}');
     for i in 0..lines.len().saturating_sub(1) {
@@ -676,7 +706,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// Rough syntax colors for a line of code.
-fn highlight(line: &str) -> Vec<Tok> {
+pub(super) fn highlight(line: &str) -> Vec<Tok> {
     let trimmed = line.trim_start();
     if trimmed.starts_with("//") || trimmed.starts_with("# ") || trimmed.starts_with("///") {
         return vec![t("com", line)];
@@ -737,7 +767,7 @@ fn highlight(line: &str) -> Vec<Tok> {
 
 /// A line of code with a quoted value in it; the code around the value gets
 /// rough syntax colors.
-fn code_with(prefix: &str, value: Tok, suffix: &str) -> Vec<Tok> {
+pub(super) fn code_with(prefix: &str, value: Tok, suffix: &str) -> Vec<Tok> {
     let mut line = highlight(prefix);
     line.extend(quoted(value));
     line.extend(highlight(suffix));
@@ -1019,7 +1049,7 @@ pub enum Session {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Shell {
+pub(super) enum Shell {
     Pwsh,
     Cmd,
     Bash,
@@ -1074,22 +1104,22 @@ const TERM_CSS: &str = r#"
 .wt .btn { width: 36px; height: 32px; display: flex; align-items: center; justify-content: center; font-size: 14px; }
 .wt .caption { align-self: flex-start; height: 32px; color: var(--tabfg); }
 .screen { flex: 1; min-height: 0; overflow: hidden; padding: 6px 10px; font-family: var(--mono); font-size: var(--fs); line-height: var(--lh); }
-.tl { white-space: pre; min-height: var(--lh); }
+.tl { width: var(--cols); white-space: break-spaces; word-break: break-all; min-height: var(--lh); }
 .cmd { color: var(--cmd); } .str { color: var(--str); } .user { color: var(--user); } .path { color: var(--path); }
 .err { color: var(--err); } .warn { color: var(--warn); } .info { color: var(--info); } .dim { color: var(--dim); }
 .cursor { display: inline-block; width: .6em; height: 1.1em; background: var(--fg); vertical-align: text-bottom; }
 "#;
 
 /// Who is typing where, for the prompt.
-struct Prompt {
-    shell: Shell,
+pub(super) struct Prompt {
+    pub(super) shell: Shell,
     user: String,
     host: String,
     project: &'static str,
 }
 
 impl Prompt {
-    fn line(&self, command: Vec<Tok>) -> Vec<Tok> {
+    pub(super) fn line(&self, command: Vec<Tok>) -> Vec<Tok> {
         let mut line = match self.shell {
             Shell::Pwsh => vec![t(
                 "",
@@ -1110,7 +1140,7 @@ impl Prompt {
         line
     }
 
-    fn run(&self, program: &'static str, args: impl Into<String>) -> Vec<Tok> {
+    pub(super) fn run(&self, program: &'static str, args: impl Into<String>) -> Vec<Tok> {
         self.line(vec![t("cmd", program), t("", args)])
     }
 }
@@ -1118,7 +1148,23 @@ impl Prompt {
 type Block = fn(&mut Fake, &Prompt) -> Vec<Vec<Tok>>;
 
 const SENSITIVE_BLOCKS: &[Block] = &[
-    set_key, curl_token, connect_db, ssh, ping, ipconfig, git_remote, cat_env, docker_run,
+    set_key,
+    curl_token,
+    connect_db,
+    ssh,
+    ping,
+    ipconfig,
+    git_remote,
+    cat_env,
+    docker_run,
+    commands::wifi_key,
+    commands::kubectl_secret,
+    commands::aws_keys,
+    commands::git_diff,
+    commands::typed_password,
+    commands::environment,
+    commands::print_token,
+    commands::one_line_answer,
 ];
 const HARMLESS_BLOCKS: &[Block] = &[
     git_status,
@@ -1178,11 +1224,22 @@ pub fn terminal(f: &mut Fake, session: Session) -> Page {
 
     let windows_terminal = f.chance(0.6);
     let chrome_px = if windows_terminal { 40.0 } else { 32.0 };
-    let longest = lines.iter().map(|l| width_in_chars(l)).max().unwrap_or(0) as f32;
-    let width = (longest * font_px * MONO_ADVANCE + 40.0).max(f.pick(&[900.0, 1000.0, 1200.0]));
-    let rows = f.between(22, 40).max(lines.len().min(44));
+    // A terminal breaks what's longer than its rows, wherever that falls. A
+    // quarter are wide enough for everything they show, or as wide as fits.
+    let longest = lines.iter().map(|l| width_in_chars(l)).max().unwrap_or(0);
+    let columns = if f.chance(0.25) {
+        longest.clamp(80, (1760.0 / (font_px * MONO_ADVANCE)) as usize)
+    } else {
+        f.pick(&[80, 100, 120, 120, 120, 150])
+    };
+    let width = columns as f32 * font_px * MONO_ADVANCE + 40.0;
+    let needed: usize = lines
+        .iter()
+        .map(|l| width_in_chars(l).div_ceil(columns).max(1))
+        .sum();
+    let rows = f.between(22, 40).max(needed.min(44));
     let height = chrome_px + 12.0 + rows as f32 * line_px;
-    let size = (round_up(width.min(1800.0)), round_up(height));
+    let size = (round_up(width), round_up(height));
 
     let mut marks = Marks::default();
     let mut screen = String::new();
@@ -1214,7 +1271,7 @@ pub fn terminal(f: &mut Fake, session: Session) -> Page {
     body += &format!(r#"<div class="screen">{screen}</div></div>"#);
 
     let style = format!(
-        ":root{{{}--mono:\"{font}\";--fs:{font_px}px;--lh:{line_px}px;}}{TERM_CSS}",
+        ":root{{{}--mono:\"{font}\";--fs:{font_px}px;--lh:{line_px}px;--cols:{columns}ch;}}{TERM_CSS}",
         palette.vars
     );
     let look = Look {
@@ -1449,13 +1506,7 @@ fn ipconfig(f: &mut Fake, p: &Prompt) -> Vec<Vec<Tok>> {
             ],
         ];
     }
-    let link_local = format!(
-        "fe80::{}:{}:{}:{}%12",
-        f.hex(4),
-        f.hex(4),
-        f.hex(4),
-        f.hex(4)
-    );
+    let link_local = format!("fe80::{}:{}:{}:{}", f.hex(4), f.hex(4), f.hex(4), f.hex(4));
     vec![
         p.run("ipconfig", ""),
         vec![],
@@ -1465,10 +1516,11 @@ fn ipconfig(f: &mut Fake, p: &Prompt) -> Vec<Vec<Tok>> {
         vec![t("", "Ethernet adapter Ethernet:")],
         vec![],
         vec![t("", "   Connection-specific DNS Suffix  . : lan")],
-        vec![t(
-            "",
-            format!("   Link-local IPv6 Address . . . . . : {link_local}"),
-        )],
+        vec![
+            t("", "   Link-local IPv6 Address . . . . . : "),
+            m("", IP, link_local),
+            t("", "%12"),
+        ],
         vec![
             t("", "   IPv4 Address. . . . . . . . . . . : "),
             m("", IP, ip),
@@ -1867,6 +1919,7 @@ const NOTEPAD_CSS: &str = r#"
 .np-menu .gear { margin-left: auto; }
 .np-text { flex: 1; min-height: 0; overflow: hidden; padding: 6px 10px; font-family: var(--mono); font-size: var(--fs); line-height: var(--lh); }
 .np-text div { white-space: pre; min-height: var(--lh); }
+.np-text.wrap div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .np-status { height: 26px; flex: none; display: flex; align-items: center; gap: 0; padding: 0 8px; background: var(--status); color: var(--statusfg); font: 12px "Segoe UI"; white-space: nowrap; }
 .np-status span { padding: 0 14px; border-right: 1px solid var(--border); }
 .np-status .r { margin-left: auto; border-left: 1px solid var(--border); }
@@ -1906,14 +1959,20 @@ pub fn notepad(f: &mut Fake, sensitive: bool) -> Page {
     }
 
     let snip = f.chance(0.3);
+    let wrap = f.chance(0.6);
     let longest = lines.iter().map(|l| width_in_chars(l)).max().unwrap_or(0) as f32;
-    let width = (longest * font_px * MONO_ADVANCE + 60.0).max(if snip {
-        480.0
+    let width = if wrap {
+        f.pick(&[420.0, 560.0, 700.0, 900.0])
     } else {
-        f.pick(&[800.0, 960.0, 1100.0])
-    });
+        (longest * font_px * MONO_ADVANCE + 60.0).max(if snip {
+            480.0
+        } else {
+            f.pick(&[800.0, 960.0, 1100.0])
+        })
+    };
     let chrome = if snip { 0.0 } else { 40.0 + 34.0 + 26.0 };
-    let height = chrome + 12.0 + (lines.len() + f.between(0, 8)) as f32 * line_px;
+    let extra = f.between(0, 8) + if wrap { 4 } else { 0 };
+    let height = chrome + 12.0 + (lines.len() + extra) as f32 * line_px;
     let size = (round_up(width.min(1600.0)), round_up(height.max(240.0)));
 
     let mut marks = Marks::default();
@@ -1935,7 +1994,8 @@ pub fn notepad(f: &mut Fake, sensitive: bool) -> Page {
             r#"<div class="np-tabs"><div class="np-tab"><i></i>{file}<span class="x">✕</span></div><div class="plus">+</div>{CAPTION}</div><div class="np-menu"><span>File</span><span>Edit</span><span>View</span><span class="gear">⚙</span></div>"#
         );
     }
-    body += &format!(r#"<div class="np-text">{text}</div>"#);
+    let wrap = if wrap { " wrap" } else { "" };
+    body += &format!(r#"<div class="np-text{wrap}">{text}</div>"#);
     if !snip {
         body += &format!(
             r#"<div class="np-status"><span>Ln {}, Col {}</span><span>{characters} characters</span><span class="r">100%</span><span>Windows (CRLF)</span><span>UTF-8</span></div>"#,

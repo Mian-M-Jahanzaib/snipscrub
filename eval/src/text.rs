@@ -30,6 +30,13 @@ const ROW: f32 = 19.0;
 /// How much of a line the report shows.
 const SHOWN: usize = 200;
 
+/// A row of a screen: a line of a file, or a part of one that wraps.
+struct Row {
+    /// The line's number, from 1.
+    line: usize,
+    text: String,
+}
+
 /// A mark: its rule, the text, where it is, and the line it's on.
 struct Mark {
     rule: &'static str,
@@ -39,7 +46,9 @@ struct Mark {
     around: String,
 }
 
-pub fn run(paths: &[PathBuf], out: &Path) -> Result<()> {
+/// `wrap` is how many characters fit on a row, to break longer lines there as
+/// a terminal does. Without it, they're cut off at `COLUMNS`.
+pub fn run(paths: &[PathBuf], out: &Path, wrap: Option<usize>) -> Result<()> {
     let mut files = Vec::new();
     for path in paths {
         collect(path, &mut files)?;
@@ -59,7 +68,7 @@ pub fn run(paths: &[PathBuf], out: &Path) -> Result<()> {
                         continue;
                     };
                     let file = files.partition_point(|other| other < path);
-                    let (count, found) = marks_in(&text, file);
+                    let (count, found) = marks_in(&text, file, wrap);
                     read.fetch_add(1, Ordering::Relaxed);
                     lines.fetch_add(count, Ordering::Relaxed);
                     let mut marks = marks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -119,18 +128,23 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// How many lines of `text` have something on them, and what the rules mark
+/// How many rows of `text` have something on them, and what the rules mark
 /// there, a screen at a time.
-fn marks_in(text: &str, file: usize) -> (usize, Vec<Mark>) {
-    let all: Vec<&str> = text.lines().take(LINES).collect();
+fn marks_in(text: &str, file: usize, wrap: Option<usize>) -> (usize, Vec<Mark>) {
+    let all: Vec<Row> = text
+        .lines()
+        .take(LINES)
+        .enumerate()
+        .flat_map(|(n, line)| rows(n + 1, line, wrap))
+        .collect();
     let one_line = |text: &str| text.replace(['\n', '\t'], " ");
     let mut count = 0;
     let mut marks = Vec::new();
-    for (n, screen) in all.chunks(ROWS).enumerate() {
+    for screen in all.chunks(ROWS) {
         let lines: Vec<Line> = screen
             .iter()
             .enumerate()
-            .map(|(row, line)| lay_out(line, row))
+            .map(|(row, line)| lay_out(&line.text, row))
             .filter(|line| !line.words.is_empty())
             .collect();
         count += lines.len();
@@ -145,12 +159,37 @@ fn marks_in(text: &str, file: usize) -> (usize, Vec<Mark>) {
                 rule: found.rule,
                 text: one_line(&found.text),
                 file,
-                line: n * ROWS + row + 1,
-                around: one_line(screen[row].trim()).chars().take(SHOWN).collect(),
+                line: screen[row].line,
+                around: one_line(screen[row].text.trim())
+                    .chars()
+                    .take(SHOWN)
+                    .collect(),
             });
         }
     }
     (count, marks)
+}
+
+/// The rows that line `n` of a file takes up.
+fn rows(n: usize, text: &str, wrap: Option<usize>) -> Vec<Row> {
+    let row = |text: String| Row { line: n, text };
+    let Some(wrap) = wrap else {
+        return vec![row(text.to_string())];
+    };
+    let mut columns: Vec<char> = Vec::new();
+    for c in text.chars() {
+        if c == '\t' {
+            let stop = TAB - columns.len() % TAB;
+            columns.extend(std::iter::repeat_n(' ', stop));
+        } else {
+            columns.push(c);
+        }
+    }
+    if columns.is_empty() {
+        return vec![row(String::new())];
+    }
+    let parts = columns.chunks(wrap.max(1));
+    parts.map(|part| row(part.iter().collect())).collect()
 }
 
 /// The words of `text` where a code font puts them, on row `row`.
@@ -220,7 +259,7 @@ mod tests {
     #[test]
     fn marks_carry_their_line() {
         let text = format!("{}mail lena@example.com now\n\nend", "\n".repeat(60));
-        let (lines, marks) = marks_in(&text, 7);
+        let (lines, marks) = marks_in(&text, 7, None);
         assert_eq!(lines, 2);
         let [mark] = &marks[..] else {
             panic!("{} marks", marks.len());
@@ -231,5 +270,18 @@ mod tests {
         );
         assert_eq!((mark.file, mark.line), (7, 61));
         assert_eq!(mark.around, "mail lena@example.com now");
+    }
+
+    #[test]
+    fn long_lines_wrap_like_in_a_terminal() {
+        let parts: Vec<String> = rows(3, "a\tbcdefg", Some(6))
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert_eq!(parts, ["a   bc", "defg"]);
+        let text = "\nto lena@example.com now";
+        let (count, marks) = marks_in(text, 0, Some(20));
+        assert_eq!((count, marks.len()), (2, 1));
+        assert_eq!(marks[0].line, 2);
     }
 }

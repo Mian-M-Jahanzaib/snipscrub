@@ -298,6 +298,18 @@ impl Fake {
         }
     }
 
+    /// A phone number as a database keeps it: digits alone, with the country.
+    pub fn phone_digits(&mut self) -> String {
+        let number = self.phone();
+        let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+        let sign = if self.chance(0.5) { "+" } else { "" };
+        match (digits.len(), &digits[..1]) {
+            (10, _) => format!("{sign}1{digits}"),
+            (11, "0") => format!("{sign}44{}", &digits[1..]),
+            _ => format!("{sign}{digits}"),
+        }
+    }
+
     /// A payment test card number, grouped the way people write them.
     pub fn card(&mut self) -> String {
         let digits = if self.chance(0.5) {
@@ -371,9 +383,29 @@ impl Fake {
         format!("whsec_{}", self.chars(ALNUM, 32))
     }
 
+    pub fn google_key(&mut self) -> String {
+        format!("AIza{}", self.chars(URL_SAFE, 35))
+    }
+
+    /// The token of a temporary AWS login: hundreds of characters.
+    pub fn aws_session_token(&mut self) -> String {
+        let len = self.between(260, 420);
+        format!("IQoJb3JpZ2luX2Vj{}==", self.chars(BASE64, len))
+    }
+
+    /// An access token for Google's services, as its command line prints it.
+    pub fn google_access_token(&mut self) -> String {
+        let len = self.between(180, 220);
+        format!("ya29.a0A{}", self.chars(URL_SAFE, len))
+    }
+
     /// Any of the keys v0.1 knows, with its usual variable name.
     pub fn api_key(&mut self) -> Key {
-        let (name, value, known_format) = match self.below(13) {
+        let kind = self.below(28);
+        if kind >= 13 {
+            return self.more_keys(kind - 13);
+        }
+        let (name, value, known_format) = match kind {
             0 => ("AWS_ACCESS_KEY_ID", self.aws_key_id(), true),
             1 => ("AWS_SECRET_ACCESS_KEY", self.aws_secret(), false),
             2 => ("GITHUB_TOKEN", self.github_token(), true),
@@ -411,11 +443,7 @@ impl Fake {
                     true,
                 )
             }
-            8 => (
-                "GOOGLE_API_KEY",
-                format!("AIza{}", self.chars(URL_SAFE, 35)),
-                true,
-            ),
+            8 => ("GOOGLE_API_KEY", self.google_key(), true),
             9 => (
                 "SENDGRID_API_KEY",
                 format!(
@@ -437,6 +465,87 @@ impl Fake {
             name,
             value,
             known_format,
+        }
+    }
+
+    fn more_keys(&mut self, kind: usize) -> Key {
+        let (name, value) = match kind {
+            0 => (
+                "GITHUB_PAT",
+                format!(
+                    "github_pat_{}_{}",
+                    self.chars(ALNUM, 22),
+                    self.chars(ALNUM, 59)
+                ),
+            ),
+            1 => ("DIGITALOCEAN_TOKEN", format!("dop_v1_{}", self.hex(64))),
+            2 => ("SENTRY_AUTH_TOKEN", format!("sntryu_{}", self.hex(64))),
+            3 => {
+                let bot = self.between(100_000_000, 7_999_999_999);
+                (
+                    "TELEGRAM_BOT_TOKEN",
+                    format!("{bot}:AA{}", self.chars(URL_SAFE, 33)),
+                )
+            }
+            4 => (
+                "DISCORD_BOT_TOKEN",
+                format!(
+                    "MT{}.{}.{}",
+                    self.chars(ALNUM, 24),
+                    self.chars(URL_SAFE, 6),
+                    self.chars(URL_SAFE, 38)
+                ),
+            ),
+            5 => {
+                let len = self.between(90, 100);
+                ("VAULT_TOKEN", format!("hvs.{}", self.chars(URL_SAFE, len)))
+            }
+            6 => (
+                "JIRA_API_TOKEN",
+                format!(
+                    "ATATT3xFfGF0{}={}",
+                    self.chars(URL_SAFE, 171),
+                    self.hex(8).to_uppercase()
+                ),
+            ),
+            7 => (
+                "LINEAR_API_KEY",
+                format!("lin_api_{}", self.chars(ALNUM, 40)),
+            ),
+            8 => (
+                "GRAFANA_TOKEN",
+                format!("glsa_{}_{}", self.chars(ALNUM, 32), self.hex(8)),
+            ),
+            9 => (
+                "DOCKERHUB_TOKEN",
+                format!("dckr_pat_{}", self.chars(URL_SAFE, 27)),
+            ),
+            10 => {
+                let len = self.between(130, 170);
+                (
+                    "PYPI_TOKEN",
+                    format!("pypi-AgEIcHlwaS5vcmc{}", self.chars(URL_SAFE, len)),
+                )
+            }
+            11 => (
+                "POSTMAN_API_KEY",
+                format!("PMAK-{}-{}", self.hex(24), self.hex(34)),
+            ),
+            12 => (
+                "GOOGLE_CLIENT_SECRET",
+                format!("GOCSPX-{}", self.chars(URL_SAFE, 28)),
+            ),
+            13 => (
+                "CLOUDFLARE_API_TOKEN",
+                // No sign of what it is but the name.
+                self.chars(URL_SAFE, 40),
+            ),
+            _ => ("DATADOG_API_KEY", self.hex(32)),
+        };
+        Key {
+            name,
+            value,
+            known_format: kind < 13,
         }
     }
 
@@ -495,6 +604,12 @@ impl Fake {
                 self.chars(PASSWORD, len)
             }
         }
+    }
+
+    /// A password as short as the ones that video calls get.
+    pub fn short_password(&mut self) -> String {
+        let len = self.between(6, 10);
+        self.chars(ALNUM, len)
     }
 
     /// A password safe to put inside a URL.
@@ -560,6 +675,12 @@ impl Fake {
         }
     }
 
+    /// One of the random phrases a WordPress site signs its cookies with.
+    pub fn phrase(&mut self) -> String {
+        let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_[]{}<>~`+=,.;:/?|";
+        self.chars(signs, 64)
+    }
+
     // Look-alikes that must NOT be flagged
 
     /// Four numbers with dots, like an IP address.
@@ -582,6 +703,22 @@ impl Fake {
             self.pick(&["8", "9", "a", "b"]),
             self.chars(HEX, 3),
             self.chars(HEX, 12)
+        )
+    }
+
+    /// What a lock file keeps to check a package by.
+    pub fn integrity(&mut self) -> String {
+        format!("sha512-{}==", self.chars(BASE64, 86))
+    }
+
+    /// The number of a video call.
+    pub fn meeting_id(&mut self) -> String {
+        format!(
+            "{}{} {} {}",
+            self.between(1, 9),
+            self.digits(2),
+            self.digits(4),
+            self.digits(4)
         )
     }
 
@@ -712,8 +849,21 @@ fn group_card(digits: &str, separator: &str) -> String {
     groups.join(separator)
 }
 
+/// Bytes as a Kubernetes secret holds them.
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = encode(bytes, BASE64);
+    while out.len() % 4 != 0 {
+        out.push('=');
+    }
+    out
+}
+
 fn base64_url(bytes: &[u8]) -> String {
-    let alphabet = URL_SAFE.as_bytes();
+    encode(bytes, URL_SAFE)
+}
+
+fn encode(bytes: &[u8], alphabet: &str) -> String {
+    let alphabet = alphabet.as_bytes();
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let n = chunk

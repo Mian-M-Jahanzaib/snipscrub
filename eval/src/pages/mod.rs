@@ -4,7 +4,10 @@
 //! renderer can report where it ended up.
 
 mod code;
+mod commands;
+mod files;
 mod office;
+mod tools;
 
 use crate::fake::{Fake, Key};
 
@@ -48,8 +51,8 @@ const DECOY_NETMASK: &str = "decoy_netmask";
 const DECOY_TIMESTAMP: &str = "decoy_timestamp";
 
 /// Templates in the order the generator cycles through them. The common
-/// cases appear more than once; the last six have nothing sensitive on them,
-/// to count false alarms.
+/// cases appear more than once; the last ones (`HARMLESS`) have nothing
+/// sensitive on them, to count false alarms.
 pub const TEMPLATES: &[&str] = &[
     "editor_env",
     "terminal",
@@ -66,13 +69,30 @@ pub const TEMPLATES: &[&str] = &[
     "editor_key",
     "mail",
     "chat",
+    "wiki_logins",
+    "api_client",
+    "terminal",
+    "database",
+    "devtools",
+    "editor_config",
+    "router",
+    "build_log",
+    "key_dialog",
+    "password_manager",
+    "invite",
+    "terminal",
     "editor_code",
     "terminal_build",
     "notepad_todo",
     "chat_casual",
     "spreadsheet_budget",
     "settings",
+    "access_report",
+    "editor_lock",
 ];
+/// How many of the templates, from the end, have nothing sensitive on them.
+#[cfg(test)]
+const HARMLESS: usize = 8;
 
 pub fn build(template: &'static str, f: &mut Fake) -> Page {
     let mut page = match template {
@@ -80,6 +100,7 @@ pub fn build(template: &'static str, f: &mut Fake) -> Page {
         "editor_config" => code::editor(f, code::File::Config),
         "editor_key" => code::editor(f, code::File::Key),
         "editor_code" => code::editor(f, code::File::Code),
+        "editor_lock" => code::editor(f, code::File::Lock),
         "terminal" => code::terminal(f, code::Session::Commands),
         "terminal_build" => code::terminal(f, code::Session::Build),
         "logs" => code::terminal(f, code::Session::Logs),
@@ -93,6 +114,16 @@ pub fn build(template: &'static str, f: &mut Fake) -> Page {
         "spreadsheet" => office::spreadsheet(f, true),
         "spreadsheet_budget" => office::spreadsheet(f, false),
         "settings" => office::settings(f),
+        "wiki_logins" => tools::logins(f),
+        "access_report" => tools::access_report(f),
+        "api_client" => tools::api_client(f),
+        "database" => tools::database(f),
+        "devtools" => tools::devtools(f),
+        "router" => tools::router(f),
+        "build_log" => tools::build_log(f),
+        "key_dialog" => tools::key_dialog(f),
+        "password_manager" => tools::password_manager(f),
+        "invite" => tools::invite(f),
         other => panic!("no page template called {other}"),
     };
     page.template = template;
@@ -143,6 +174,27 @@ impl Marks {
             r#"<span class="m {class}" data-i="{i}">{}</span>"#,
             esc(text)
         )
+    }
+}
+
+impl Marks {
+    /// A marked value whose digits and signs have colors of their own, as
+    /// password managers show them.
+    fn mark_colored(&mut self, label: &'static str, text: &str) -> String {
+        let i = self.0.len();
+        self.0.push(Marked {
+            label,
+            text: text.to_string(),
+        });
+        let chars: String = text
+            .chars()
+            .map(|c| match c {
+                '0'..='9' => span("digit", &c.to_string()),
+                c if c.is_alphabetic() => esc(&c.to_string()),
+                c => span("sign", &c.to_string()),
+            })
+            .collect();
+        format!(r#"<span class="m" data-i="{i}">{chars}</span>"#)
     }
 }
 
@@ -234,32 +286,59 @@ const BASE_CSS: &str = r#"
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; overflow: hidden; }
 .app { position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
-.m { white-space: nowrap; }
 .titlebar { height: 32px; flex: none; display: flex; align-items: center; padding-left: 12px; font: 12px "Segoe UI"; background: var(--title); color: var(--titlefg); white-space: nowrap; }
 .appicon { width: 16px; height: 16px; border-radius: 3px; background: #0078d4; margin-right: 10px; flex: none; }
 .caption { margin-left: auto; display: flex; align-self: stretch; font: 10px "Segoe MDL2 Assets"; flex: none; }
 .caption span { width: 46px; display: flex; align-items: center; justify-content: center; }
 "#;
 
-/// Finds every marked span after layout and writes its box, in image pixels,
-/// into the page, where `--dump-dom` picks it up. A span cut off by the page
-/// edge or by a container that clips it, such as a scrolled pane or a cell
-/// ending in `...`, counts as not shown whole, and its box is the part shown.
+/// Finds every marked span after layout and writes where it is, in image
+/// pixels, into the page, where `--dump-dom` picks it up: a box for each row
+/// the text is on, with the characters there. A row cut off by the page edge
+/// or by a container that clips it, such as a scrolled pane or a cell ending
+/// in `...`, counts as not shown whole, and its box is the part shown.
 const MEASURE: &str = r#"
 (() => {
   const W = +document.body.dataset.w, H = +document.body.dataset.h, dpr = devicePixelRatio;
   const clip = (r, q) => ({ left: Math.max(r.left, q.left), top: Math.max(r.top, q.top), right: Math.min(r.right, q.right), bottom: Math.min(r.bottom, q.bottom) });
   const px = v => Math.round(v * dpr * 10) / 10;
-  const spans = [...document.querySelectorAll('[data-i]')].map(el => {
-    const r = el.getBoundingClientRect();
-    let v = clip(r, { left: 0, top: 0, right: W, bottom: H });
-    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
-      const s = getComputedStyle(p);
-      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') v = clip(v, p.getBoundingClientRect());
+  // The rows the text is on: a character whose middle is below the row starts a new one.
+  const rows = el => {
+    const found = [], range = document.createRange(), texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      for (let i = 0; i < node.length; i++, n++) {
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const c = range.getBoundingClientRect(), row = found.at(-1);
+        if (c.width === 0 || c.height === 0) {
+          if (row) row.to = n + 1;
+        } else if (!row || (c.top + c.bottom) / 2 > row.bottom) {
+          found.push({ left: c.left, top: c.top, right: c.right, bottom: c.bottom, from: n, to: n + 1 });
+        } else {
+          row.left = Math.min(row.left, c.left);
+          row.top = Math.min(row.top, c.top);
+          row.right = Math.max(row.right, c.right);
+          row.bottom = Math.max(row.bottom, c.bottom);
+          row.to = n + 1;
+        }
+      }
     }
-    const whole = r.width > 0 && r.height > 0 && v.left <= r.left + 1 && v.top <= r.top + 1 && v.right >= r.right - 1 && v.bottom >= r.bottom - 1;
-    const [x, y, w, h] = whole ? [r.left, r.top, r.width, r.height] : [v.left, v.top, Math.max(0, v.right - v.left), Math.max(0, v.bottom - v.top)];
-    return [+el.dataset.i, whole ? 1 : 0, px(x), px(y), px(w), px(h)];
+    return found;
+  };
+  const spans = [...document.querySelectorAll('[data-i]')].flatMap(el => {
+    const found = rows(el);
+    if (!found.length) return [[+el.dataset.i, 0, 0, 0, 0, 0, 0, 0]];
+    return found.map(r => {
+      let v = clip(r, { left: 0, top: 0, right: W, bottom: H });
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const s = getComputedStyle(p);
+        if (s.overflowX !== 'visible' || s.overflowY !== 'visible') v = clip(v, p.getBoundingClientRect());
+      }
+      const whole = v.left <= r.left + 1 && v.top <= r.top + 1 && v.right >= r.right - 1 && v.bottom >= r.bottom - 1;
+      if (whole) v = r;
+      return [+el.dataset.i, whole ? 1 : 0, px(v.left), px(v.top), px(Math.max(0, v.right - v.left)), px(Math.max(0, v.bottom - v.top)), r.from, r.to];
+    });
   });
   document.getElementById('boxes').textContent = JSON.stringify({ dpr, spans });
 })();
@@ -315,7 +394,7 @@ mod tests {
     fn harmless_templates_have_only_decoys() {
         let mut fake = Fake::new(2);
         for _ in 0..10 {
-            for &template in &TEMPLATES[TEMPLATES.len() - 6..] {
+            for &template in &TEMPLATES[TEMPLATES.len() - HARMLESS..] {
                 let page = build(template, &mut fake);
                 for marked in &page.marked {
                     assert!(
@@ -332,7 +411,7 @@ mod tests {
     fn sensitive_templates_have_something_to_find() {
         let mut fake = Fake::new(3);
         for _ in 0..10 {
-            for &template in &TEMPLATES[..TEMPLATES.len() - 6] {
+            for &template in &TEMPLATES[..TEMPLATES.len() - HARMLESS] {
                 let page = build(template, &mut fake);
                 assert!(
                     page.marked.iter().any(|m| LABELS.contains(&m.label)),

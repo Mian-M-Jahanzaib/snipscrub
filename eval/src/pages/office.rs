@@ -4,20 +4,20 @@
 use super::*;
 use crate::fake::initials;
 
-struct UiPalette {
+pub(super) struct UiPalette {
     name: &'static str,
     dark: bool,
     vars: &'static str,
 }
 
 impl UiPalette {
-    fn theme(&self) -> &'static str {
+    pub(super) fn theme(&self) -> &'static str {
         if self.dark { "dark" } else { "light" }
     }
 }
 
 /// The first two suit any app; the last two have a colored sidebar, as chat apps do.
-const UI_PALETTES: &[UiPalette] = &[
+pub(super) const UI_PALETTES: &[UiPalette] = &[
     UiPalette {
         name: "light",
         dark: false,
@@ -57,14 +57,25 @@ fn first(name: &str) -> &str {
 }
 
 /// The page's palette and fonts as CSS variables, then its own CSS.
-fn ui_style(palette: &UiPalette, font: &str, font_px: f32, mono: &str, css: &str) -> String {
+pub(super) fn ui_style(
+    palette: &UiPalette,
+    font: &str,
+    font_px: f32,
+    mono: &str,
+    css: &str,
+) -> String {
     format!(
         ":root{{{}--ui:\"{font}\";--fs:{font_px}px;--mono:\"{mono}\";}}{css}",
         palette.vars
     )
 }
 
-fn ui_look(app: &'static str, palette: &UiPalette, font: &'static str, font_px: f32) -> Look {
+pub(super) fn ui_look(
+    app: &'static str,
+    palette: &UiPalette,
+    font: &'static str,
+    font_px: f32,
+) -> Look {
     Look {
         app,
         theme: palette.theme(),
@@ -99,6 +110,7 @@ const MAIL_CSS: &str = r#"
 .who { flex: 1; min-width: 0; white-space: nowrap; }
 .who .to, .from .date { color: var(--muted); font-size: .92em; }
 .from .date { white-space: nowrap; align-self: flex-start; }
+.body { overflow-wrap: anywhere; }
 .body p { margin: 0 0 12px; line-height: 1.5; }
 .body code { font-family: var(--mono); font-size: .92em; background: var(--chip); border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px; }
 .sig { color: var(--muted); line-height: 1.45; }
@@ -151,14 +163,11 @@ pub fn mail(f: &mut Fake) -> Page {
     let sender = f.person();
     let sender_email = f.email_for(&sender);
     let folders = f.chance(0.6);
-    let width: u32 = f.pick(&[1280, 1440, 1600]);
+    let width: u32 = f.pick(&[1080, 1280, 1440, 1600]);
     let height: u32 = f.pick(&[720, 800, 900]);
-    // A token fits on one line only when the reading pane is wide.
-    let folders_px = if folders { 210 } else { 0 };
-    let wide = width - folders_px >= 1400;
 
     let mut marks = Marks::default();
-    let (subject, preview, text) = mail_body(f, &mut marks, &me, &sender, wide);
+    let (subject, preview, text) = mail_body(f, &mut marks, &me, &sender);
 
     let mut body = String::from(r#"<div class="app mail">"#);
     if f.chance(0.5) {
@@ -226,13 +235,7 @@ pub fn mail(f: &mut Fake) -> Page {
 }
 
 /// Subject, list preview and the body's HTML.
-fn mail_body(
-    f: &mut Fake,
-    marks: &mut Marks,
-    me: &str,
-    sender: &str,
-    wide: bool,
-) -> (String, String, String) {
+fn mail_body(f: &mut Fake, marks: &mut Marks, me: &str, sender: &str) -> (String, String, String) {
     let hi = format!("<p>Hi {},</p>", esc(first(me)));
     let sign = esc(first(sender));
     let company = f.company();
@@ -303,7 +306,7 @@ fn mail_body(
                 marks.mark(key_label(&key), &key.value),
                 marks.mark(DB_URL, &f.db_url()),
             );
-            if wide {
+            if f.chance(0.6) {
                 html += &format!(
                     "<p>Token for today's demo: <code>{}</code></p>",
                     marks.mark(JWT, &f.jwt())
@@ -351,9 +354,10 @@ const CHAT_CSS: &str = r#"
 .msg .av { width: 36px; height: 36px; border-radius: 6px; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; font-size: 14px; }
 .msg .who { font-weight: 700; }
 .msg .time { color: var(--muted); font-size: .82em; font-weight: 400; margin-left: 6px; }
-.msg .text { line-height: 1.45; }
+.msg > div:last-child { min-width: 0; }
+.msg .text { line-height: 1.45; overflow-wrap: anywhere; }
 .msg code { font-family: var(--mono); font-size: .9em; background: var(--chip); color: var(--chipfg); border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px; }
-.msg pre { font-family: var(--mono); font-size: .9em; background: var(--chip); border: 1px solid var(--border); border-radius: 4px; padding: 8px 10px; margin: 4px 0 0; white-space: pre; }
+.msg pre { font-family: var(--mono); font-size: .9em; background: var(--chip); border: 1px solid var(--border); border-radius: 4px; padding: 8px 10px; margin: 4px 0 0; white-space: pre-wrap; }
 .composer { margin: 0 18px 16px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; color: var(--muted); flex: none; }
 "#;
 
@@ -443,7 +447,7 @@ pub fn chat(f: &mut Fake, sensitive: bool) -> Page {
         r#"</div><div class="conv"><div class="head"># {channel}<span>{topic}</span></div><div class="msgs">{messages}</div><div class="composer">Message #{channel}</div></div></div></div>"#
     );
 
-    let width: u32 = f.pick(&[1280, 1440, 1600]);
+    let width: u32 = f.pick(&[900, 1100, 1280, 1440, 1600]);
     let height: u32 = f.pick(&[720, 800, 900]);
     let style = ui_style(palette, font, font_px, mono, CHAT_CSS);
     finish(
@@ -533,7 +537,7 @@ fn casual_message(f: &mut Fake, marks: &mut Marks, kind: usize) -> String {
 
 // Web pages
 
-const BROWSER_CSS: &str = r#"
+pub(super) const BROWSER_CSS: &str = r#"
 .web { background: var(--bg); color: var(--fg); font-family: var(--ui); font-size: var(--fs); }
 .btabs { height: 38px; flex: none; background: var(--title); display: flex; align-items: flex-end; padding-left: 8px; font: 12px "Segoe UI"; color: var(--titlefg); }
 .btab { height: 30px; width: 240px; padding: 0 12px; background: var(--bg); color: var(--fg); border-radius: 8px 8px 0 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; }
@@ -545,7 +549,7 @@ const BROWSER_CSS: &str = r#"
 "#;
 
 /// A browser window showing `site`, unless only the page itself was snipped.
-fn browser(f: &mut Fake, tab: &str, url: &str, site: &str) -> String {
+pub(super) fn browser(f: &mut Fake, tab: &str, url: &str, site: &str) -> String {
     if f.chance(0.3) {
         return format!(r#"<div class="app web"><div class="site">{site}</div></div>"#);
     }
@@ -684,7 +688,7 @@ const CONSOLE_CSS: &str = r#"
 .cmain h1 { font-size: 1.5em; margin: 0 0 16px; }
 .cmain h2 { font-size: 1.1em; margin: 22px 0 10px; }
 .banner { border: 1px solid var(--accent); background: var(--sel); border-radius: 8px; padding: 12px 16px; line-height: 1.5; }
-.keybox { font-family: var(--mono); font-size: .92em; background: var(--input); border: 1px solid var(--border); border-radius: 5px; padding: 7px 10px; margin-top: 8px; display: inline-block; white-space: nowrap; }
+.keybox { font-family: var(--mono); font-size: .92em; background: var(--input); border: 1px solid var(--border); border-radius: 5px; padding: 7px 10px; margin-top: 8px; display: inline-block; word-break: break-all; }
 table { border-collapse: collapse; width: 100%; }
 th { text-align: left; font-weight: 600; color: var(--muted); font-size: .88em; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 td { padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }

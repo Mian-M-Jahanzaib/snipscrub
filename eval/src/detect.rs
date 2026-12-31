@@ -95,6 +95,9 @@ struct Score {
     past: Vec<Mark>,
     without_box: usize,
     cut: usize,
+    /// Rows of values that wrap, the first of each and the ones after it: how
+    /// many there are, and how many are covered.
+    wrapped: [(usize, usize); 2],
     ms: Vec<f64>,
 }
 
@@ -181,6 +184,11 @@ impl Score {
             score.coverage_sum += f64::from(coverage);
             score.found += usize::from(coverage >= FOUND);
             score.covered += usize::from(coverage >= COVERED);
+            if let Some(row) = span.row {
+                let (rows, covered) = &mut self.wrapped[usize::from(row > 1)];
+                *rows += 1;
+                *covered += usize::from(coverage >= COVERED);
+            }
             if RULED.contains(&span.label.as_str()) && coverage < COVERED {
                 self.misses
                     .push(miss(record, span, area, coverage, reading));
@@ -321,6 +329,15 @@ impl Score {
              flagged for review.",
             self.misses.len()
         );
+        let [first, later] = self.wrapped;
+        if first.0 > 0 {
+            let _ = writeln!(
+                s,
+                "Values that wrap count once for each row: {} of {} first rows are covered, and \
+                 {} of {} rows after them.",
+                first.1, first.0, later.1, later.0
+            );
+        }
         if self.cut > 0 {
             let _ = writeln!(
                 s,

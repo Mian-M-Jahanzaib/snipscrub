@@ -107,6 +107,9 @@ enum Command {
         /// Where to write the list
         #[arg(long, default_value = "eval/output")]
         out: PathBuf,
+        /// Break lines longer than this many characters, as a terminal does
+        #[arg(long)]
+        wrap: Option<usize>,
     },
     /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
     Generate {
@@ -119,6 +122,9 @@ enum Command {
         /// The same seed makes the same pages
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Only the kinds of pages whose name contains this
+        #[arg(long)]
+        only: Option<String>,
         /// A Chromium-based browser to render with (Microsoft Edge by default)
         #[arg(long)]
         browser: Option<PathBuf>,
@@ -172,6 +178,9 @@ struct Span {
     /// shown. Reading can't be scored on it; marking it is still right.
     #[serde(default)]
     cut: bool,
+    /// Which row of a value that wraps this is, from 1.
+    #[serde(default)]
+    row: Option<usize>,
 }
 
 impl Span {
@@ -208,13 +217,14 @@ fn main() -> Result<()> {
             only,
         } => run_clean(&data, &out, save, only.as_deref()),
         Command::Areas { data } => areas::run(&data),
-        Command::Text { paths, out } => text::run(&paths, &out),
+        Command::Text { paths, out, wrap } => text::run(&paths, &out, wrap),
         Command::Generate {
             out,
             count,
             seed,
+            only,
             browser,
-        } => generate::run(&out, count, seed, browser),
+        } => generate::run(&out, count, seed, only.as_deref(), browser),
     }
 }
 
