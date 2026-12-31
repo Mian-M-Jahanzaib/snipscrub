@@ -66,6 +66,8 @@ const MIN_STROKE_ROWS: f32 = 0.6;
 /// the background text is on. Leaves and grass in a photo have edges like
 /// letters do, but nothing flat behind them.
 const MIN_FLAT: f32 = 0.28;
+/// How far around the letters that's looked for, in pixels.
+const AROUND: usize = 1;
 /// How far, up or down, brightness may be off and still count as the same.
 const SAME_LUMA: usize = 8;
 
@@ -280,10 +282,15 @@ impl InkMap {
             && self.is_flat(blob)
     }
 
+    /// Whether the letters in `blob` lie on something flat. Small bold ones
+    /// leave little of it between them, so this looks around them too.
     fn is_flat(&self, blob: &Blob) -> bool {
+        let (left, right) = (blob.left.saturating_sub(AROUND), blob.right + AROUND);
+        let (top, bottom) = (blob.top.saturating_sub(AROUND), blob.bottom + AROUND);
+        let (right, bottom) = (right.min(self.width), bottom.min(self.height));
         let mut histogram = [0usize; 256];
-        for y in blob.top..blob.bottom {
-            for &luma in &self.luma[y * self.width + blob.left..y * self.width + blob.right] {
+        for y in top..bottom {
+            for &luma in &self.luma[y * self.width + left..y * self.width + right] {
                 histogram[usize::from(luma)] += 1;
             }
         }
@@ -292,7 +299,7 @@ impl InkMap {
             .map(|near| near.iter().sum::<usize>())
             .max()
             .unwrap_or(0);
-        let pixels = (blob.right - blob.left) * (blob.bottom - blob.top);
+        let pixels = (right - left) * (bottom - top);
         background as f32 >= MIN_FLAT * pixels as f32
     }
 
@@ -587,6 +594,24 @@ mod tests {
         let a = found[0];
         assert!(a.x <= 20.0 && a.right() >= 97.0, "{a:?}");
         assert!(a.y <= 14.0 && a.bottom() >= 26.0, "{a:?}");
+    }
+
+    #[test]
+    fn finds_small_bold_text() {
+        // Between strokes this close, little of the background is left.
+        let mut image = blank(200, 40);
+        for (i, shade) in (0..11).flat_map(|_| [0, 90, 255, 170, 60]).enumerate() {
+            let x = 20 + i as u32;
+            fill_with(
+                &mut image,
+                x,
+                14,
+                x + 1,
+                21,
+                Rgba([shade, shade, shade, 255]),
+            );
+        }
+        assert_eq!(areas(&image, &[]).len(), 1);
     }
 
     #[test]
