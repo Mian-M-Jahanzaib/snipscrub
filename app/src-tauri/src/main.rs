@@ -23,6 +23,7 @@ mod only_copy;
 mod promise;
 mod review;
 mod save;
+mod saved;
 mod settings;
 mod tray;
 mod watch;
@@ -42,7 +43,7 @@ use only_copy::OnlyCopy;
 use review::{PageNews, Review};
 use settings::Store;
 use tray::Tray;
-use watch::{News, Watch};
+use watch::{LIMITS, News, Watch};
 
 fn main() {
     if let Err(error) = run() {
@@ -108,7 +109,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Starts the watch on the clipboard, which tells `tray` and the window.
+/// Starts the watch on the clipboard and the one on saved screenshots, which
+/// tell `tray` and the window.
 fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watch, Box<dyn Error>> {
     let asking = Arc::clone(&store);
     let checker = move || {
@@ -120,16 +122,20 @@ fn watch(app: AppHandle, store: Arc<Store>, tray: Arc<Tray<Wry>>) -> Result<Watc
         let (handle, tray) = (app.clone(), Arc::clone(&tray));
         let _ = app.run_on_main_thread(move || {
             tray.show(&news);
-            let stays = news.stays();
-            let _ = handle.emit_to(window::NAME, "news", PageNews { number, stays });
+            let place = news.place();
+            let _ = handle.emit_to(window::NAME, "news", PageNews { number, place });
             match news {
                 // The window is how the app asks.
                 News::Found(_) | News::Unsure(_) => window::open_soon(&handle),
-                News::Hidden(_) | News::TakenOff(_) => notice::open_soon(&handle),
+                News::Hidden(_) | News::TakenOff(_) | News::Saved(_) => {
+                    notice::open_soon(&handle);
+                }
                 News::Fine | News::Back | News::Over => notice::close(&handle),
             }
         });
     };
     let asks_first = move || asking.asks_first();
-    Ok(Watch::start(watch::LIMITS, asks_first, checker, tell)?)
+    let watch = Watch::start(LIMITS, asks_first, checker.clone(), tell)?;
+    saved::start(watch.clone(), checker, LIMITS.check);
+    Ok(watch)
 }

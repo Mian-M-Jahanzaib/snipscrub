@@ -36,9 +36,11 @@ pub struct Elsewhere {
 }
 
 impl Elsewhere {
-    /// Where a picture of this size may be that was copied at `time`.
-    pub fn look(size: (u32, u32), time: SystemTime) -> Self {
-        let (history, synced) = history().unwrap_or_default();
+    /// Where a picture of this size may be that was copied or saved at `time`.
+    /// Only what `was_copied` can be in the history.
+    pub fn look(size: (u32, u32), time: SystemTime, was_copied: bool) -> Self {
+        let history = was_copied.then(history).flatten();
+        let (history, synced) = history.unwrap_or_default();
         let file = file(size, time);
         let drives = || ONE_DRIVE.iter().filter_map(env::var_os);
         Self {
@@ -59,16 +61,25 @@ fn file_in(folder: &Path, size: (u32, u32), time: SystemTime) -> Option<PathBuf>
     let files = fs::read_dir(folder).ok()?.flatten();
     let near = files.filter_map(|file| {
         let created = file.metadata().ok()?.created().ok()?;
-        let apart = time.duration_since(created);
-        let apart = apart.unwrap_or_else(|later| later.duration());
-        (apart <= APART).then(|| (apart, file.path()))
+        belong(time, created).then(|| (apart(time, created), file.path()))
     });
     let same = near.filter(|(_, file)| image::image_dimensions(file).is_ok_and(|it| it == size));
     same.min_by_key(|(apart, _)| *apart).map(|(_, file)| file)
 }
 
+/// Whether a picture that was copied at one time and a file that was made at the
+/// other can be the same screenshot.
+pub fn belong(copied: SystemTime, made: SystemTime) -> bool {
+    apart(copied, made) <= APART
+}
+
+fn apart(one: SystemTime, other: SystemTime) -> Duration {
+    let apart = one.duration_since(other);
+    apart.unwrap_or_else(|later| later.duration())
+}
+
 /// The folder where Windows saves screenshots, wherever the user has moved it.
-fn screenshots() -> Option<PathBuf> {
+pub fn screenshots() -> Option<PathBuf> {
     unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_DEFAULT, None).ok()?;
         let folder = path.to_string();

@@ -4,8 +4,9 @@ use std::io::Cursor;
 use std::slice;
 
 use image::codecs::bmp::BmpDecoder;
+use image::codecs::png::PngDecoder;
 use image::error::{DecodingError, ImageFormatHint};
-use image::{DynamicImage, ImageError, ImageFormat, ImageResult, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageResult, RgbaImage};
 use snipscrub_core::burn;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
@@ -60,6 +61,18 @@ impl Picture {
         colors.write_to(&mut Cursor::new(&mut file), ImageFormat::Bmp)?;
         let bitmap = file.split_off(FILE_HEADER);
         Ok(Self(vec![(png(), burn::to_png(image)?), (CF_DIB, bitmap)]))
+    }
+
+    /// How big it is, which is quick to tell.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.0.iter().find_map(|(format, data)| {
+            let data = Cursor::new(data);
+            if *format == CF_DIB {
+                let bitmap = BmpDecoder::new_without_file_header(data).ok()?;
+                return Some(bitmap.dimensions());
+            }
+            Some(PngDecoder::new(data).ok()?.dimensions())
+        })
     }
 
     /// Its pixels, from the first format that can be read.
@@ -257,7 +270,9 @@ mod tests {
             assert_eq!(parts.len(), 2);
             for part in parts {
                 let format = part.0;
-                let read = Picture(vec![part]).image().expect("pixels");
+                let part = Picture(vec![part]);
+                assert_eq!(part.size(), Some((width, 3)));
+                let read = part.image().expect("pixels");
                 assert!(read == image, "format {format}, {width} pixels wide");
             }
         }

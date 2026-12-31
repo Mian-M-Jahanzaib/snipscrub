@@ -26,6 +26,12 @@ export interface Choice {
   own: Area[];
 }
 
+/**
+ * Where the original of a picture is. If that's the app's memory, it was taken
+ * off the clipboard, and if it's a file, it was only saved and never copied.
+ */
+export type Place = "clipboard" | "memory" | "file";
+
 export interface Picture {
   kind: "checked";
   number: number;
@@ -34,8 +40,7 @@ export interface Picture {
   found: Found[];
   /** Why nobody knows what's private in it. */
   trouble: string | null;
-  /** Whether the original is on the clipboard. */
-  stays: boolean;
+  place: Place;
   hidden: Choice;
 }
 
@@ -89,10 +94,12 @@ export const changeSettings = (settings: Settings) =>
 
 /** What a notice says about the last picture. */
 export interface NoticeText {
-  /** What was hidden, one name for each thing. */
+  /** What's private in it, one name for each thing. */
   names: string[];
-  /** Why nobody knows what's private in it. It's off the clipboard then. */
+  /** Why nobody knows what's private in it. */
   trouble: string | null;
+  /** Whether it was only saved, so nothing was hidden. */
+  saved: boolean;
   /** How long it stays. */
   seconds: number;
 }
@@ -104,7 +111,8 @@ export const loadNotice = () => invoke<NoticeText | null>("notice");
 export const reply = (reply: "review" | "undo" | "nothing") =>
   invoke<void>("reply", { reply });
 
-export const things = (count: number) => (count === 1 ? "1 thing" : `${count} things`);
+export const things = (count: number, kind = "thing") =>
+  count === 1 ? `1 ${kind}` : `${count} ${kind}s`;
 
 /** An error of the app as a sentence: it comes in lower case and with no period. */
 export const sentence = (error: string) => `${error[0].toUpperCase()}${error.slice(1)}.`;
@@ -112,8 +120,7 @@ export const sentence = (error: string) => `${error[0].toUpperCase()}${error.sli
 /** Something happened to a picture. */
 export interface News {
   number: number;
-  /** Whether the original is on the clipboard now. */
-  stays: boolean;
+  place: Place;
 }
 
 export const onNews = (tell: (news: News) => void) =>

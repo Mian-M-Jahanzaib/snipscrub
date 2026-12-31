@@ -5,7 +5,7 @@ import SettingsDialog from "./Settings";
 
 type Shown = LastPicture | { kind: "failed"; why: string };
 
-/** Shows the picture that was copied last, and keeps up with new ones. */
+/** Shows the last picture, and keeps up with new ones. */
 export default function App() {
   const [shown, setShown] = useState<Shown>();
   // Whether there's a newer picture, while the user still works on this one.
@@ -16,7 +16,7 @@ export default function App() {
   const loading = useRef(Promise.resolve());
 
   const load = useCallback(() => {
-    // One after the other, so the picture that was copied last is shown last.
+    // One after the other, so the last picture is shown last.
     loading.current = loading.current.then(async () => {
       const next = await lastPicture().catch(
         (error): Shown => ({ kind: "failed", why: String(error) }),
@@ -30,11 +30,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const listening = onNews(({ number, stays }) => {
+    const listening = onNews(({ number, place }) => {
       if (number === now.current.number) {
         // It's the newest again, or there will be news about the next one too.
         setNewer(false);
-        setShown((shown) => (shown?.kind === "checked" ? { ...shown, stays } : shown));
+        setShown((shown) => (shown?.kind === "checked" ? { ...shown, place } : shown));
       } else if (now.current.changed) setNewer(true);
       else load();
     });

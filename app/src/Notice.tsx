@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { loadNotice, reply, sentence, things, type NoticeText } from "./api";
 
-/** Says what was just hidden, in a small window that goes away by itself. */
+/** Says what's private in the last picture, in a small window that goes away by itself. */
 export default function Notice() {
   const [notice, setNotice] = useState<NoticeText | null>(null);
   // Whether the mouse is over it: then the user isn't done yet.
@@ -15,7 +15,6 @@ export default function Notice() {
   }, [notice, isHeld]);
 
   if (!notice) return null;
-  const { names, trouble } = notice;
   return (
     <main
       className="notice"
@@ -23,25 +22,28 @@ export default function Notice() {
       onPointerLeave={() => setIsHeld(false)}
     >
       <div role="alert">
-        <h1>
-          {trouble
-            ? "Picture taken off the clipboard"
-            : `SnipScrub hid ${things(names.length)}`}
-        </h1>
+        <h1>{title(notice)}</h1>
         <p>
-          {trouble
-            ? `SnipScrub couldn't check it. ${sentence(trouble)}`
-            : [...new Set(names)].join(", ")}
+          {notice.trouble
+            ? `SnipScrub couldn't check it. ${sentence(notice.trouble)}`
+            : [...new Set(notice.names)].join(", ")}
         </p>
       </div>
       <button className="main" onClick={() => reply("review")}>
         Review
       </button>
-      <button onClick={() => reply("undo")}>Undo</button>
+      {!notice.saved && <button onClick={() => reply("undo")}>Undo</button>}
       <button className="icon" aria-label="Close" onClick={() => reply("nothing")}>
         {/* A cross, in the font Windows has for icons */}
         {"\ue711"}
       </button>
     </main>
   );
+}
+
+function title({ names, trouble, saved }: NoticeText): string {
+  if (saved && trouble) return "Check your saved screenshot yourself";
+  if (saved) return `${things(names.length, "private thing")} in a saved screenshot`;
+  if (trouble) return "Picture taken off the clipboard";
+  return `SnipScrub hid ${things(names.length)}`;
 }

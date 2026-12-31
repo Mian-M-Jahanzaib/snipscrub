@@ -18,7 +18,7 @@ use crate::clipboard::Picture;
 use crate::elsewhere::{self, Elsewhere};
 use crate::marks::{Area, Choice, Found};
 use crate::save;
-use crate::watch::{Checked, Last, Watch};
+use crate::watch::{Checked, Last, Place, Watch};
 
 type Answer<T> = Result<T, String>;
 
@@ -36,7 +36,7 @@ struct Shown {
     image: RgbaImage,
 }
 
-/// What the page is told about the picture that was copied last.
+/// What the page is told about the last picture.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum LastPicture {
@@ -51,8 +51,8 @@ pub enum LastPicture {
         found: Vec<Found>,
         /// Why nobody knows what's private in it.
         trouble: Option<String>,
-        /// Whether the original is on the clipboard.
-        stays: bool,
+        /// Where the original is.
+        place: Place,
         hidden: Choice,
     },
 }
@@ -61,11 +61,11 @@ pub enum LastPicture {
 #[derive(Clone, Serialize)]
 pub struct PageNews {
     pub number: u64,
-    /// Whether the original is on the clipboard now.
-    pub stays: bool,
+    /// Where the original is now.
+    pub place: Place,
 }
 
-/// The picture that was copied last. From now on, the window shows it.
+/// The last picture. From now on, the window shows it.
 #[tauri::command(async)]
 pub fn last_picture(watch: State<Watch>, review: State<Review>) -> Answer<LastPicture> {
     let picture = match watch.last() {
@@ -146,7 +146,8 @@ pub fn elsewhere(review: State<Review>, number: u64) -> Answer<Elsewhere> {
     let shown = review.shown(number)?;
     Ok(Elsewhere::look(
         shown.image.dimensions(),
-        shown.picture.copied,
+        shown.picture.time,
+        shown.picture.was_copied,
     ))
 }
 
@@ -154,7 +155,7 @@ pub fn elsewhere(review: State<Review>, number: u64) -> Answer<Elsewhere> {
 #[tauri::command(async)]
 pub fn show_original(review: State<Review>, number: u64) -> Answer<()> {
     let shown = review.shown(number)?;
-    let file = elsewhere::file(shown.image.dimensions(), shown.picture.copied);
+    let file = elsewhere::file(shown.image.dimensions(), shown.picture.time);
     save::show(&file.ok_or("it isn't there anymore")?).map_err(to_text)
 }
 
@@ -181,7 +182,7 @@ impl Shown {
             height: self.image.height(),
             found: found.to_vec(),
             trouble: self.picture.found.as_ref().err().cloned(),
-            stays: self.picture.stays,
+            place: self.picture.place,
             hidden: choice.unwrap_or_else(|| Choice::all(found)),
         }
     }
@@ -273,9 +274,10 @@ mod tests {
         Shown {
             picture: Checked {
                 number: 1,
-                copied: SystemTime::now(),
+                time: SystemTime::now(),
                 original: Arc::new(Picture::of(&image).unwrap()),
-                stays: false,
+                place: Place::Memory,
+                was_copied: true,
                 found: Ok(found.into()),
                 choice: None,
             },

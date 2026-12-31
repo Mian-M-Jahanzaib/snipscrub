@@ -1,12 +1,12 @@
 # app - the tray app
 
-One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, says so in a small notice, and shows the last one in a window, where the user can change what's hidden. More is still to come ([docs/plan.md](../docs/plan.md), M3).
+One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one, says so in a small notice, and shows the last one in a window, where the user can change what's hidden.
 
 ## Inputs
 
-- The pictures somebody copies to the clipboard. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
+- The pictures somebody copies to the clipboard, and new ones in Windows' Screenshots folder. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
 - `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed), [0027](../docs/decisions/0027-the-notice-is-a-window-of-its-own.md) (what the notice says, and why it's not one of Windows' own).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed), [0027](../docs/decisions/0027-the-notice-is-a-window-of-its-own.md) (what the notice says, and why it's not one of Windows' own), [0028](../docs/decisions/0028-saved-screenshots-are-checked-too.md) (what happens to a screenshot that's only saved).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`, `src-tauri/permissions/`.
 
@@ -20,6 +20,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/notice.rs` | the notice: when there's one, where it sits, and what its buttons do |
 | `src-tauri/src/engine.rs` | sets up the web view's engine: off the network, with its crash reports deleted |
 | `src-tauri/src/watch.rs` | the watch on the clipboard: has each picture checked, and swaps it or takes it off |
+| `src-tauri/src/saved.rs` | the watch on the Screenshots folder: has pictures checked that are only saved there |
 | `src-tauri/src/clipboard.rs` | reads the picture on the clipboard, and puts another in its place |
 | `src-tauri/src/promise.rs` | makes a paste wait for the clean picture |
 | `src-tauri/src/check.rs` | cleans a picture for the watch, and lists what was found in it |
@@ -50,11 +51,12 @@ What happens in the app:
 1. It starts with no window, only the tray icon. New icons sit behind the `^` arrow next to the clock until the user drags them out.
 2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. Whoever pastes before that waits for it, but no longer than four seconds. A picture that can't be checked is taken off too, and so is one whose check takes longer than a minute.
 3. A notice at the bottom left of the screen says what was hidden, for ten seconds, without taking the focus. **Review** opens the window, and **Undo** puts the original back, which stays in memory until the next copy. The icon says how much was hidden too, when the mouse is over it, and **Bring back the original** in its menu does the same as Undo.
-4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
-5. The window shows the last picture as it was copied. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom. If Windows has kept the original in the Screenshots folder or its clipboard history, the window says so.
-6. The gear next to **Save** opens the settings: the user's own words, which are hidden too, and **Ask me first**. With that, a picture stays on the clipboard as it is, and the window opens to ask what to hide.
-7. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
-8. Starting the app again opens the window of the copy that's running, and the new one ends.
+4. A new picture in the Screenshots folder that wasn't copied is checked too. If there's something private in it, the notice says so, and **Review** shows it in the window. The file stays as it is.
+5. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
+6. The window shows the last picture. A click on a box shows what's under it or hides it again, and dragging draws a box. **Copy** (Ctrl+C) puts that on the clipboard, **Save** (Ctrl+S) makes a file of it in `Pictures\SnipScrub`, and Ctrl+Z takes back the last change. Ctrl and the mouse wheel zoom. If Windows has kept the original in the Screenshots folder or its clipboard history, the window says so.
+7. The gear next to **Save** opens the settings: the user's own words, which are hidden too, and **Ask me first**. With that, a picture stays on the clipboard as it is, and the window opens to ask what to hide.
+8. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it. The window also closes if the web view crashes, and the report about that is deleted.
+9. Starting the app again opens the window of the copy that's running, and the new one ends.
 
 ## Run
 

@@ -219,24 +219,28 @@ export default function Review(props: Props) {
   );
 }
 
-function title(hidden: number, { found, trouble, stays }: Picture): string {
-  if (hidden > 0 && stays) return `Hide ${things(hidden)}?`;
+function title(hidden: number, { found, trouble, place }: Picture): string {
+  if (hidden > 0 && place !== "memory") return `Hide ${things(hidden)}?`;
   if (hidden > 0) return `${things(hidden)} ${hidden === 1 ? "is" : "are"} hidden`;
   if (trouble) return "Couldn't check this picture";
   return found.length > 0 ? "Nothing is hidden" : "Nothing private found";
 }
 
-function hint(hidden: number, { found, trouble, stays }: Picture): string {
-  if (hidden > 0 && stays) {
+function hint(hidden: number, { found, trouble, place }: Picture): string {
+  if (hidden > 0 && place !== "memory") {
     const those = hidden === 1 ? "it" : "them";
-    return `The one on the clipboard still shows ${those}. Copy puts this one there instead.`;
+    return place === "clipboard"
+      ? `The one on the clipboard still shows ${those}. Copy puts this one there instead.`
+      : `The saved screenshot still shows ${those}. Copy or save this one to share it.`;
   }
   if (hidden > 0) return "Click on a box to show or hide it. Drag over the picture to hide more.";
   if (trouble) {
-    const place = stays
-      ? "It's still on the clipboard as it was."
-      : "That's why it was taken off the clipboard.";
-    return `${sentence(trouble)} ${place} Drag over the picture to hide what's private, then copy it.`;
+    const where = {
+      clipboard: "It's still on the clipboard as it was.",
+      memory: "That's why it was taken off the clipboard.",
+      file: "The file stays as it is.",
+    };
+    return `${sentence(trouble)} ${where[place]} Drag over the picture to hide what's private, then copy it.`;
   }
   if (found.length > 0) return "Click on a box to hide it. Drag over the picture to hide more.";
   return "Did SnipScrub miss something? Drag over the picture to hide it.";

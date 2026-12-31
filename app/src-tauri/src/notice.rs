@@ -1,7 +1,8 @@
 //! A small window that says what was just hidden, and offers to show it or to
 //! bring the original back. It goes away by itself (docs/decisions/0003, 0027).
 
-use std::mem;
+use std::time::Duration;
+use std::{mem, thread};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalRect, Runtime, State, WebviewWindow};
@@ -9,7 +10,7 @@ use tauri_windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETMESSAGEDURATION, SystemParametersInfoW};
 
 use crate::tray;
-use crate::watch::{Last, Watch};
+use crate::watch::{Last, Place, Watch};
 use crate::window::{self, Result};
 
 /// What Tauri knows it by.
@@ -28,10 +29,13 @@ const SECONDS: u32 = 10;
 /// What it says about the last picture.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Notice {
-    /// What was hidden, one name for each thing.
+    /// What's private in it, one name for each thing.
     names: Vec<String>,
-    /// Why nobody knows what's private in it. It's off the clipboard then.
+    /// Why nobody knows what's private in it.
     trouble: Option<String>,
+    /// Whether it was only saved. Then nothing was hidden, and there's nothing
+    /// to undo.
+    saved: bool,
     seconds: u32,
 }
 
@@ -47,7 +51,14 @@ pub enum Reply {
 /// Opens it, unless the user looks at the window that shows the same.
 pub fn open_soon<R: Runtime>(app: &AppHandle<R>) {
     window::soon(app, |app| {
-        if app.get_webview_window(NAME).is_none() && !window::is_in_front(app) {
+        // One about an earlier picture may still be closing.
+        let is_there = || app.get_webview_window(NAME).is_some();
+        for _ in 0..50 {
+            if is_there() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if !is_there() && !window::is_in_front(app) {
             // If that fails, the icon still says it.
             let _ = open(app);
         }
@@ -114,13 +125,14 @@ impl Notice {
         let Last::Checked(picture) = last else {
             return None;
         };
-        if picture.stays {
+        if picture.place == Place::Clipboard {
             return None;
         }
         let found = picture.found.as_deref().unwrap_or_default();
         Some(Self {
             names: found.iter().map(|found| found.name.clone()).collect(),
             trouble: picture.found.as_ref().err().cloned(),
+            saved: picture.place == Place::File,
             seconds: SECONDS.max(message_duration()),
         })
     }
@@ -198,13 +210,14 @@ mod tests {
     }
 
     #[test]
-    fn it_only_speaks_of_a_picture_that_was_taken_off() {
-        let last = |stays, found| {
+    fn it_has_nothing_to_say_about_a_picture_on_the_clipboard() {
+        let last = |place, found| {
             Last::Checked(Checked {
                 number: 1,
-                copied: SystemTime::now(),
+                time: SystemTime::now(),
                 original: Arc::new(Picture::of(&RgbaImage::new(1, 1)).unwrap()),
-                stays,
+                place,
+                was_copied: place != Place::File,
                 found,
                 choice: None,
             })
@@ -215,19 +228,22 @@ mod tests {
         };
         let things = [thing("Password"), thing("Email address"), thing("Password")];
 
-        let notice = Notice::about(&last(false, Ok(things.clone().into()))).unwrap();
-        assert_eq!(notice.names, ["Password", "Email address", "Password"]);
-        assert_eq!(notice.trouble, None);
-        assert!(notice.seconds >= SECONDS);
+        for (place, saved) in [(Place::Memory, false), (Place::File, true)] {
+            let notice = Notice::about(&last(place, Ok(things.clone().into()))).unwrap();
+            assert_eq!(notice.names, ["Password", "Email address", "Password"]);
+            assert_eq!(notice.trouble, None);
+            assert_eq!(notice.saved, saved);
+            assert!(notice.seconds >= SECONDS);
 
-        let notice = Notice::about(&last(false, Err("no idea".into()))).unwrap();
-        assert_eq!(notice.names, [""; 0]);
-        assert_eq!(notice.trouble.as_deref(), Some("no idea"));
+            let notice = Notice::about(&last(place, Err("no idea".into()))).unwrap();
+            assert_eq!(notice.names, [""; 0]);
+            assert_eq!(notice.trouble.as_deref(), Some("no idea"));
+        }
 
         for quiet in [
-            last(true, Ok(things.into())),
-            last(true, Ok([].into())),
-            last(true, Err("no idea".into())),
+            last(Place::Clipboard, Ok(things.into())),
+            last(Place::Clipboard, Ok([].into())),
+            last(Place::Clipboard, Err("no idea".into())),
             Last::Unchecked,
             Last::Other,
         ] {

@@ -86,11 +86,15 @@ fn tooltip(news: &News) -> String {
         News::TakenOff(why) => {
             format!("SnipScrub couldn't check the last picture, so it's off the clipboard: {why}")
         }
-        News::Found(1) => "SnipScrub found 1 private thing in the last screenshot".into(),
-        News::Found(count) => {
+        News::Found(1) | News::Saved(Ok(1)) => {
+            "SnipScrub found 1 private thing in the last screenshot".into()
+        }
+        News::Found(count) | News::Saved(Ok(count)) => {
             format!("SnipScrub found {count} private things in the last screenshot")
         }
-        News::Unsure(why) => format!("SnipScrub couldn't check the last picture: {why}"),
+        News::Unsure(why) | News::Saved(Err(why)) => {
+            format!("SnipScrub couldn't check the last picture: {why}")
+        }
         News::Fine => "SnipScrub found nothing private in the last screenshot".into(),
         News::Back | News::Over => "SnipScrub".into(),
     };

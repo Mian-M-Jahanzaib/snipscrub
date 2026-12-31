@@ -28,7 +28,7 @@ export default function Elsewhere({ number, onError }: Props) {
     <section>
       {places.saved && (
         <p>
-          The original is also in the Screenshots folder
+          The original is in the Screenshots folder
           {places.uploaded && ", which OneDrive uploads"}.{" "}
           <button className="link" onClick={() => showOriginal(number).catch(onError)}>
             Show it

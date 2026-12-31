@@ -2,7 +2,7 @@
 
 Hides API keys, passwords, emails and other secrets in your screenshots, automatically, before you paste them anywhere. Runs entirely on your PC.
 
-> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps copied ones for clean ones, says so, and lets you change what's covered or undo it. An installer is still to come. Progress lives in [docs/plan.md](docs/plan.md).
+> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps copied ones for clean ones, says so, and lets you change what's covered or undo it. It also tells you about private things in screenshots that are only saved. An installer is still to come. Progress lives in [docs/plan.md](docs/plan.md).
 
 ## The problem
 

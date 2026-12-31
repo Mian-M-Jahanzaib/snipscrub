@@ -65,7 +65,7 @@ status: in progress
 
 - [x] Clipboard listener: a copied picture with something private in it is swapped for a clean one, and the tray menu brings the original back ([0021](decisions/0021-copied-pictures-are-swapped.md))
 - [x] A notification with Review and Undo ([0003](decisions/0003-auto-hide-by-default.md), [0027](decisions/0027-the-notice-is-a-window-of-its-own.md))
-- [ ] Screenshots-folder watcher
+- [x] Screenshots-folder watcher: one that's only saved, and not copied, is checked too ([0028](decisions/0028-saved-screenshots-are-checked-too.md))
 - [x] Review window (React): a toggle per item, draw your own box, copy or save ([0022](decisions/0022-the-window-only-gets-painted-pixels.md))
 - [x] Keep the web view's crash reports on the PC and delete them, before the review window shows a screenshot ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
 - [x] Only one copy of the app runs at a time: starting it again opens the window of the first
