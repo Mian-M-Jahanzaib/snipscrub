@@ -10,13 +10,13 @@ use std::ops::Range;
 
 use super::keys::{look_alike, word_at};
 use super::number::{space, words_before};
-use super::{Hit, Match, SOFT, THIN, Text, WordList};
+use super::{Hit, Match, SOFT, THIN, Text, WordList, Wraps};
 use crate::Rect;
 
-const PASSWORD: &str = "password";
-const SECRET: &str = "secret";
+pub(super) const PASSWORD: &str = "password";
+pub(super) const SECRET: &str = "secret";
 /// What a site knows a visitor by: whoever has it is logged in.
-const SESSION: &str = "session";
+pub(super) const SESSION: &str = "session";
 
 /// Names of secrets, as the words they end in. `API_KEY`, `apiKey` and
 /// `api key` all end in `api`, `key`.
@@ -89,6 +89,8 @@ const OTHER_KEYS: &[&str] = &[
     "rsa",
 ];
 const NEAR: usize = 8;
+/// The most characters between a name and its value.
+const SIGNS: usize = 12;
 /// The shortest secret looked for in the rest of the image.
 const AGAIN: usize = 6;
 /// The shortest random-looking value, the shortest without both small letters
@@ -218,7 +220,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
 /// Names that end one run of text and whose value starts another: to the
 /// right on the same row, where the OCR lost what's between them, or on the
 /// line below, where the text wraps or a form puts it.
-pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
+pub(super) fn find_apart(texts: &[Text], wraps: &Wraps) -> Vec<Hit> {
     let boxes: Vec<Option<Rect>> = texts.iter().map(Text::bounds).collect();
     let mut hits = Vec::new();
     for (text, name_box) in texts.iter().zip(&boxes) {
@@ -235,14 +237,22 @@ pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
         };
         let right = nearest(&|b| to_the_right(name_box, b));
         let below = nearest(&|b| line_below(name_box, b));
+        // The value may go on in the rows after it.
         let value = [right, below].into_iter().flatten().find_map(|run| {
-            let value = starts_with_value(rule, &texts[run], signed)?;
-            Some((run, value))
+            let line = wraps.from(texts, run);
+            let wrapped = line.and_then(|line| {
+                let value = starts_with_value(rule, &line.text, signed)?;
+                Some(line.parts(&line.value(rule.unwrap_or(SECRET), value)?))
+            });
+            wrapped.or_else(|| {
+                let value = starts_with_value(rule, &texts[run], signed)?;
+                Some(vec![(run, value)])
+            })
         });
-        if let Some(part) = value {
+        if let Some(parts) = value {
             hits.push(Hit {
                 rule: rule.unwrap_or(SECRET),
-                parts: vec![part],
+                parts,
                 boxes: None,
             });
         }
@@ -252,14 +262,24 @@ pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
 
 /// The secrets among `hits` that show up again without their name, as in a
 /// log line or a command's output.
-pub(super) fn find_again(texts: &[Text], hits: &[Hit]) -> Vec<Hit> {
+pub(super) fn find_again(texts: &[Text], wraps: &Wraps, hits: &[Hit]) -> Vec<Hit> {
     let mut again = Vec::new();
+    let lines = wraps.lines(texts);
     for rule in [PASSWORD, SECRET, SESSION] {
         let values = hits
             .iter()
             .filter(|hit| hit.rule == rule)
-            .flat_map(|hit| &hit.parts)
-            .map(|(run, chars)| texts[*run].string(chars.clone()))
+            .flat_map(|hit| {
+                // All of it, and what each row has.
+                let rows = hit.parts.iter();
+                let mut values: Vec<String> = rows
+                    .map(|(run, chars)| texts[*run].string(chars.clone()))
+                    .collect();
+                if values.len() > 1 {
+                    values.push(values.concat());
+                }
+                values
+            })
             .filter(|value| stands_out(value));
         let values = WordList::new(values);
         for (run, text) in texts.iter().enumerate() {
@@ -268,6 +288,10 @@ pub(super) fn find_again(texts: &[Text], hits: &[Hit]) -> Vec<Hit> {
                 parts: vec![(run, found.chars)],
                 boxes: None,
             }));
+        }
+        for line in &lines {
+            let found = values.find(&line.text).into_iter();
+            again.extend(found.map(|found| line.hit(rule, &found.chars)));
         }
     }
     again
@@ -355,6 +379,12 @@ fn named_at(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
     let text = string(c, &value);
     let named = !names_itself(c, name..end, &text) && !of_assembly(c, end);
     (named && likely(rule, &text, sign, quoted, line)).then_some((rule, value))
+}
+
+/// Whether the value that starts at `start` comes right after its name.
+pub(super) fn has_name(c: &[char], start: usize) -> bool {
+    (start.saturating_sub(SIGNS)..=start)
+        .any(|end| named_at(c, end).is_some_and(|(_, value)| value.start == start))
 }
 
 /// Whether the value is its own name, as in `SecurityKey = "security-key"`
@@ -510,12 +540,12 @@ fn looks_random(value: &str) -> bool {
     value.len() >= RANDOM && random
 }
 
-fn is_uuid(value: &str) -> bool {
+pub(super) fn is_uuid(value: &str) -> bool {
     value.split('-').map(str::len).eq([8, 4, 4, 4, 12])
 }
 
 /// Whether `part` is written like a word in a name: `iso`, `ISO`, `Level2`.
-fn is_word(part: &str) -> bool {
+pub(super) fn is_word(part: &str) -> bool {
     let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
     let small = letters.trim_start_matches(|c: char| c.is_ascii_uppercase());
     let capitals = letters.len() - small.len();
@@ -524,7 +554,7 @@ fn is_word(part: &str) -> bool {
 
 /// How many characters of `value` are in words, as in `Dot11SetDefaultKeyId`:
 /// three small letters or more, or two after a capital.
-fn in_words(value: &str) -> usize {
+pub(super) fn in_words(value: &str) -> usize {
     let bytes = value.as_bytes();
     let mut count = 0;
     let mut k = 0;
@@ -745,7 +775,7 @@ pub(super) fn looks_made_up(value: &str) -> bool {
 }
 
 /// Signs that passwords have and words don't.
-fn is_odd(c: char) -> bool {
+pub(super) fn is_odd(c: char) -> bool {
     "@#$%^&*!+=~".contains(c)
 }
 
@@ -1108,7 +1138,7 @@ mod tests {
             })
             .collect();
         let texts: Vec<Text> = lines.iter().map(|line| Text::new(&[line])).collect();
-        find_apart(&texts)
+        find_apart(&texts, &Wraps::new(&texts))
             .into_iter()
             .map(|hit| texts[hit.parts[0].0].string(hit.parts[0].1.clone()))
             .collect()

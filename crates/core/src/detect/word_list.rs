@@ -6,7 +6,7 @@ use super::clean::clean;
 use super::keys::look_alike;
 use super::{Match, SOFT, Text};
 
-const OWN_WORD: &str = "own-word";
+pub(super) const OWN_WORD: &str = "own-word";
 /// Words with fewer letters than this match without look-alikes, so that
 /// `SO` doesn't hide every `50`.
 const SHORT: usize = 4;

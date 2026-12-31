@@ -4,7 +4,7 @@
 
 use super::{Match, SOFT, Text};
 
-const RULE: &str = "email";
+pub(super) const RULE: &str = "email";
 /// Characters of the part before `@`, besides letters and digits.
 const LOCAL: &str = "._%+-'";
 /// Where most people's mailboxes are. A name right before one of these is an

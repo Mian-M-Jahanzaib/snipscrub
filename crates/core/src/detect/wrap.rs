@@ -1,0 +1,741 @@
+//! Text that wraps. Where a window is too narrow for a row, the text goes on
+//! in the next one: a terminal breaks a row where it's full, in the middle of
+//! a key if need be, an editor or a mail at a space or after a dash. The rules
+//! see one row at a time, so this puts the rows that belong together in one
+//! run of text and lets them read that too (docs/decisions/0019).
+//!
+//! An image doesn't say which rows go on: one may only look full because no
+//! other is longer. So what's found this way adds to what the rules find in
+//! each row by itself, and a value only goes on in text that looks like the
+//! rest of one (see `carries_on`).
+
+use std::ops::Range;
+
+use super::{Hit, Match, RULES, SOFT, Text, WordList};
+use super::{card, email, ip, login, named, number, phone, word_list};
+use crate::Rect;
+
+/// The next row is at most this far below, in line heights.
+const BELOW: f32 = 1.5;
+/// Rows with the same margin start within this many letters of each other.
+const MARGIN: f32 = 1.2;
+/// A full row ends within this many letters of the edge: the next letter may
+/// be a wide one.
+const FULL: f32 = 2.0;
+/// Letters of one case and digits in a row that are too many for a word.
+const LONG: usize = 16;
+/// Where this many other rows of the window end is its edge.
+const ROWS_AT_EDGE: usize = 2;
+/// What's left of a value on a row by itself, after a row that surely ends at
+/// the edge, is at most this long. More could be a word.
+const SHORT: usize = 2;
+const QUOTES: &str = "\"'`";
+/// Signs that open something: a text in quotes, a call, a tag.
+const OPENING: &[char] = &['"', '\'', '`', '<', '[', '{', '('];
+/// Signs a row may be broken after.
+const BREAK_AFTER: &str = "-/?.,;&=|:";
+
+/// The rules for what can have spaces in it, or between it and its name.
+const WITH_SPACES: &[fn(&Text) -> Vec<Match>] =
+    &[card::find, phone::find, login::find, named::find];
+
+/// How a row of text goes on in another.
+#[derive(Clone, Copy)]
+struct Next {
+    run: usize,
+    /// Whether it can have been broken inside a word, and not only at a
+    /// space.
+    inside: bool,
+    /// Where the window's text ends on the right, as far as its rows show.
+    edge: f32,
+    /// How far the edges of two rows of one text may be apart.
+    slack: f32,
+    /// Whether other rows end at the edge too, so that it surely is there.
+    sure: bool,
+}
+
+/// Which runs of text go on in which.
+pub(super) struct Wraps {
+    next: Vec<Option<Next>>,
+}
+
+/// Rows put together.
+pub(super) struct Wrapped<'a> {
+    pub text: Text<'a>,
+    rows: Vec<Part>,
+}
+
+/// One of the rows put together: which run it is, where it is in the text,
+/// and whether the row before it surely ends at the window's edge.
+struct Part {
+    run: usize,
+    chars: Range<usize>,
+    sure: bool,
+}
+
+impl Wraps {
+    pub fn new(texts: &[Text]) -> Self {
+        let rows: Vec<Option<Row>> = texts.iter().map(Row::new).collect();
+        let next = (0..texts.len())
+            .map(|run| next(texts, &rows, run))
+            .collect();
+        Wraps { next }
+    }
+
+    /// The text of `run` and the rows it goes on in, if it was broken inside
+    /// a word.
+    pub fn from<'a>(&self, texts: &[Text<'a>], run: usize) -> Option<Wrapped<'a>> {
+        let mut line = Wrapped::new(texts, run);
+        let mut next = self.next[run];
+        while let Some(row) = next.filter(|next| next.inside) {
+            line.add(texts, row.run, row.sure);
+            // Rows of one text have the same edge.
+            next = self.next[row.run].filter(|next| (next.edge - row.edge).abs() <= next.slack);
+        }
+        (line.rows.len() > 1).then_some(line)
+    }
+
+    /// Every text that goes on over several rows, from its first one on.
+    pub fn lines<'a>(&self, texts: &[Text<'a>]) -> Vec<Wrapped<'a>> {
+        let mut lines: Vec<Wrapped> = Vec::new();
+        let mut seen = vec![false; texts.len()];
+        for run in 0..texts.len() {
+            if !seen[run]
+                && let Some(line) = self.from(texts, run)
+            {
+                for row in &line.rows {
+                    seen[row.run] = true;
+                }
+                lines.push(line);
+            }
+        }
+        lines
+    }
+}
+
+impl<'a> Wrapped<'a> {
+    fn new(texts: &[Text<'a>], run: usize) -> Self {
+        let mut line = Wrapped {
+            text: Text::default(),
+            rows: Vec::new(),
+        };
+        line.add(texts, run, false);
+        line
+    }
+
+    fn add(&mut self, texts: &[Text<'a>], run: usize, sure: bool) {
+        let start = self.text.chars.len();
+        self.text.append(&texts[run]);
+        self.rows.push(Part {
+            run,
+            chars: start..self.text.chars.len(),
+            sure,
+        });
+    }
+
+    /// Where `range` is in each of the rows it's in.
+    pub fn parts(&self, range: &Range<usize>) -> Vec<(usize, Range<usize>)> {
+        let rows = self.rows.iter();
+        rows.filter_map(|Part { run, chars, .. }| {
+            let (from, to) = (range.start.max(chars.start), range.end.min(chars.end));
+            (from < to).then(|| (*run, from - chars.start..to - chars.start))
+        })
+        .collect()
+    }
+
+    pub fn hit(&self, rule: &'static str, range: &Range<usize>) -> Hit {
+        Hit {
+            rule,
+            parts: self.parts(range),
+            boxes: None,
+        }
+    }
+
+    /// The row that what starts at `range` goes on in, or its own if it
+    /// doesn't.
+    fn next_row(&self, range: &Range<usize>) -> &Part {
+        let own = |row: &&Part| range.end <= row.chars.end || range.start < row.chars.start;
+        self.rows.iter().find(own).unwrap_or(&self.rows[0])
+    }
+
+    /// Whether `rule` finds what's in `range` in its row by itself, up to
+    /// signs that end a sentence. `alone` is what each row has.
+    fn has(&self, rule: &str, range: &Range<usize>, alone: &[Hit]) -> bool {
+        let c = &self.text.chars;
+        let hits = alone.iter().filter(|hit| hit.rule == rule);
+        hits.flat_map(|hit| &hit.parts).any(|(run, found)| {
+            let mut rows = self.rows.iter().filter(|row| row.run == *run);
+            rows.any(|Part { chars, .. }| {
+                let (start, end) = (chars.start + found.start, chars.start + found.end);
+                let signs = |c: &[char]| !c.iter().any(|c| c.is_alphanumeric());
+                start == range.start && end <= range.end && signs(&c[end..range.end])
+            })
+        })
+    }
+
+    /// What's in `range` on the first of its rows.
+    fn first(&self, range: &Range<usize>) -> String {
+        let row = self.rows.iter().find(|row| range.start < row.chars.end);
+        let end = row.map_or(range.end, |row| row.chars.end.min(range.end));
+        self.text.string(range.start..end)
+    }
+
+    /// The value that `rule` found in `range`, up to the first row that
+    /// doesn't look like more of it. `None` if that leaves only its first
+    /// row, which the rules see by itself.
+    pub fn value(&self, rule: &str, range: Range<usize>) -> Option<Range<usize>> {
+        let mut inside = self
+            .rows
+            .iter()
+            .filter(|row| range.start < row.chars.start && row.chars.start < range.end);
+        let first = inside.clone().next().map(|row| row.chars.start);
+        let end = inside.find(|row| !self.carries_on(rule, &range, row));
+        match end.map(|row| row.chars.start) {
+            end if end.is_some() && end == first => None,
+            end => Some(range.start..end.unwrap_or(range.end)),
+        }
+    }
+
+    /// Whether what `row` starts with looks like the rest of the value in
+    /// `range`, which the row above ends in, and not like a new line.
+    fn carries_on(&self, rule: &str, range: &Range<usize>, row: &Part) -> bool {
+        let c = &self.text.chars;
+        let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
+        // The quote before the value is closed after it.
+        if range.start > 0 && quote(range.start - 1) && quote(range.end) {
+            return true;
+        }
+        let before = self.text.string(range.start..row.chars.start);
+        let end = range.end.min(row.chars.end);
+        let rest = self.text.string(row.chars.start..end);
+        let after = c.get(end).filter(|_| end < row.chars.end);
+        let url = rule == login::URL;
+        if url && (!before.contains("://") || before.ends_with(['?', '&', '=', '/', '@', ':'])) {
+            return true;
+        }
+        if new_line(&rest, after.copied(), url) || before.ends_with("...") {
+            return false;
+        }
+        // The end of base64
+        let padding = rest.trim_end_matches('=');
+        if padding.len() < rest.len() && padding.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return true;
+        }
+        let alone = after.is_none() && rest.len() <= SHORT && !rest.contains(['.', ':', '-']);
+        if row.sure && alone {
+            return true;
+        }
+        if url {
+            let mut start = rest.chars().take_while(|c| c.is_alphanumeric());
+            let name = start.any(char::is_uppercase);
+            let signs = !name && rest.contains(['.', ':', '/', '?', '&', '=']);
+            return signs || rest.contains('@');
+        }
+        let long = rest.len() >= LONG && rest.chars().all(|c| c.is_ascii_alphanumeric());
+        let one_case = long && !rest.contains(|c: char| c.is_ascii_uppercase());
+        // `hunter` `2026!`
+        let password = by_name(rule) && rest.contains(named::is_odd);
+        one_case || password || !of_words(&rest)
+    }
+}
+
+/// What the rules find in rows put together. `alone` is what they found in
+/// each row by itself.
+pub(super) fn find(texts: &[Text], wraps: &Wraps, alone: &[Hit], own_words: &WordList) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    for line in wraps.lines(texts) {
+        let found = RULES.iter().flat_map(|find| find(&line.text));
+        let found = found.chain(own_words.find(&line.text));
+        hits.extend(found.filter_map(|found| hit(&line, found, alone)));
+    }
+    for (run, next) in wraps.next.iter().enumerate() {
+        if let Some(next) = next {
+            let mut line = Wrapped::new(texts, run);
+            line.text.space(' ');
+            line.add(texts, next.run, false);
+            let found = WITH_SPACES.iter().flat_map(|find| find(&line.text));
+            let found = found.chain(own_words.find(&line.text));
+            hits.extend(found.filter_map(|found| spaced_hit(&line, found, alone)));
+        }
+    }
+    hits
+}
+
+/// What a rule found in rows that were broken anywhere, if it's likely one
+/// thing.
+fn hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
+    let rule = found.rule;
+    let mut range = found.chars;
+    let wraps = |range: &Range<usize>| line.parts(range).len() > 1;
+    if by_name(rule) {
+        let named = named::has_name(&line.text.chars, range.start);
+        let first = line.first(&range);
+        let signs = first.ends_with(':') || !first.contains(char::is_alphanumeric);
+        if wraps(&range) && signs {
+            // The value starts after the break.
+            range.start += line.parts(&range)[0].1.len();
+        } else if wraps(&range) && !named && of_words(&first) {
+            return None;
+        }
+        if !wraps(&range) {
+            return (named && made_up(line, &range)).then(|| line.hit(rule, &range));
+        }
+    } else if !wraps(&range) {
+        // The rules see it in its row.
+        return None;
+    }
+    match rule {
+        email::RULE | ip::RULE | phone::RULE | card::RULE => {
+            if !one_value(line, &range, rule, alone) {
+                return None;
+            }
+        }
+        word_list::OWN_WORD | login::CONNECTION => {}
+        _ => range = line.value(rule, range)?,
+    }
+    Some(line.hit(rule, &range))
+}
+
+/// What a rule found in rows that were broken at a space, if it's likely one
+/// thing.
+fn spaced_hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
+    let (rule, range) = (found.rule, found.chars);
+    let wraps = line.parts(&range).len() > 1;
+    let one = match rule {
+        phone::RULE | card::RULE => wraps && one_value(line, &range, rule, alone),
+        word_list::OWN_WORD | login::CONNECTION => true,
+        // `the password is` `correct-horse-9`
+        _ => {
+            let named = by_name(rule) && named::has_name(&line.text.chars, range.start);
+            !wraps && named && made_up(line, &range)
+        }
+    };
+    one.then(|| line.hit(rule, &range))
+}
+
+/// Whether what `rule` finds is a secret that only its name gives away.
+fn by_name(rule: &str) -> bool {
+    [named::PASSWORD, named::SECRET, named::SESSION].contains(&rule)
+}
+
+/// Whether `hit` got its name from the row above: only a name gives it away,
+/// and nothing is before it on its own.
+pub(super) fn named_above(texts: &[Text], hit: &Hit) -> bool {
+    let (run, chars) = &hit.parts[0];
+    let before = &texts[*run].chars[..chars.start];
+    by_name(hit.rule) && !before.iter().any(|c| c.is_alphanumeric())
+}
+
+/// Whether the value in `range` has a digit or an odd sign in it, and isn't
+/// code. After a name in the row above, a word is most often the next line's.
+fn made_up(line: &Wrapped, range: &Range<usize>) -> bool {
+    let value = line.text.string(range.clone());
+    let sign = |c: char| c.is_ascii_digit() || named::is_odd(c);
+    value.contains(sign) && !value.contains(OPENING)
+}
+
+/// Whether what `rule` found in `range` is one address or number, and not two
+/// that end and start where the row was broken. `alone` is what each row has
+/// by itself.
+fn one_value(line: &Wrapped, range: &Range<usize>, rule: &str, alone: &[Hit]) -> bool {
+    let c = &line.text.chars;
+    let row = line.next_row(range);
+    let first = range.start..row.chars.start;
+    let rest = row.chars.start..range.end.min(row.chars.end);
+    let (start, end) = (
+        line.text.string(first.clone()),
+        line.text.string(rest.clone()),
+    );
+    let whole = line.has(rule, &first, alone);
+    // `write to` `lena@example.com`, `555 0132` `lena@example.com`
+    let apart = range.start == 0 || number::space(c, range.start - 1);
+    let other = of_words(&start) && !row.sure || start.chars().all(|c| c.is_ascii_digit());
+    let two = apart && other && line.has(rule, &rest, alone);
+    match rule {
+        phone::RULE | card::RULE => !whole && in_text(c, range),
+        // `2001:db8::8a` `2e:370:7334`, but not `2001:db8::8a` `12:41:03`
+        ip::RULE if whole => {
+            end.starts_with(':') || end.contains(':') && end.contains(char::is_alphabetic)
+        }
+        // `for more context.` `@decorator.name`
+        email::RULE if end.starts_with('@') => row.sure && !start.ends_with('.'),
+        // `lena@example.co` `m.au`
+        email::RULE if whole => end.contains('.'),
+        _ => !two,
+    }
+}
+
+/// Whether there are words around the number in `range` and no other numbers
+/// beside it, as in a table of them.
+fn in_text(c: &[char], range: &Range<usize>) -> bool {
+    let (before, after) = (&c[..range.start], &c[range.end..]);
+    let space = |c: &char| matches!(*c, ' ' | SOFT);
+    let beside = [
+        before.rsplit(space).find(|word| !word.is_empty()),
+        after.split(space).find(|word| !word.is_empty()),
+    ];
+    let mut beside = beside.iter().flatten();
+    let number = beside.any(|word| word.iter().any(char::is_ascii_digit));
+    let word = |c: &[char]| c.windows(2).any(|c| c.iter().all(|c| c.is_alphabetic()));
+    !number && (word(before) || word(after))
+}
+
+/// Whether `text` is nothing but words, numbers and signs: `main.rs`,
+/// `12:41`, `node_modules`.
+fn of_words(text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
+    words.all(named::is_word) || 5 * named::in_words(text) >= 3 * text.len()
+}
+
+/// Whether `rest`, which starts a row and has `after` behind it, starts a new
+/// line of text: with a date, the prompt of a terminal, `NAME=value`,
+/// `name: value`, or a value of its own. In a `url`, a user and host are
+/// more of it.
+fn new_line(rest: &str, after: Option<char>, url: bool) -> bool {
+    let opens = rest.trim_start_matches('#').starts_with(OPENING)
+        || !rest.contains(|c: char| c.is_alphanumeric() || c == '=');
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    let year = rest.get(2..4).is_some_and(digits)
+        && ["19", "20"].contains(&&rest[..2])
+        && !rest[4..].starts_with(|c: char| !c.is_ascii_digit() && !"-/.:".contains(c));
+    let host = rest.split_once('@').map(|(_, host)| host);
+    let prompt = [":\\", ":/", ":~"].iter().any(|sign| rest.contains(sign))
+        || !url && host.is_some_and(|host| host.contains(':'));
+    let line = rest.trim_start_matches(['+', '-']);
+    let (name, value) = line.split_once('=').unwrap_or((line, ""));
+    let capitals = name.contains('_') && !name.contains(|c: char| c.is_ascii_lowercase());
+    let is_name = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_.-".contains(c))
+        && (capitals || of_words(name));
+    let named = is_name && (value.contains(|c| c != '=') || matches!(after, Some('=' | ':')));
+    opens || year || prompt || named || named::is_uuid(rest)
+}
+
+/// Where a run of text is, and how wide its letters are on average.
+struct Row {
+    rect: Rect,
+    letter: f32,
+}
+
+impl Row {
+    fn new(text: &Text) -> Option<Self> {
+        let rect = text.bounds()?;
+        let width: f32 = text.words.iter().map(|w| w.rect.width).sum();
+        let letters: usize = text.words.iter().map(|w| w.text.chars().count()).sum();
+        Some(Row {
+            rect,
+            letter: width / letters.max(1) as f32,
+        })
+    }
+}
+
+/// The run that `run` goes on in, if it can have been broken where it ends.
+fn next(texts: &[Text], rows: &[Option<Row>], run: usize) -> Option<Next> {
+    let row = rows[run].as_ref()?;
+    let (a, letter) = (row.rect, row.letter);
+    let margin = MARGIN * letter;
+    let others = || {
+        let rows = rows.iter().enumerate().filter(|(i, _)| *i != run);
+        rows.filter_map(|(i, row)| Some((i, row.as_ref()?.rect)))
+    };
+    // The next row starts below this one, or left of it, where the window's
+    // text does: other rows start there and reach at least this far.
+    let below: Vec<(usize, Rect, f32)> = others()
+        .filter_map(|(i, b)| {
+            let height = a.height.max(b.height);
+            let gap = b.y - a.bottom();
+            let near = b.y > a.y && gap > -0.3 * height && gap < BELOW * height;
+            let reaches = |r: &Rect| (r.x - b.x).abs() <= margin && r.right() > a.x + margin;
+            let below = near
+                && b.x <= a.x + margin
+                && (b.x >= a.x - margin || others().any(|(_, r)| reaches(&r)));
+            below.then_some((i, b, gap))
+        })
+        .collect();
+    let (_, nearest, _) = below.iter().min_by(|a, b| a.2.total_cmp(&b.2))?;
+    // What starts where this row does, or else first: a line number may be
+    // left of it.
+    let row_below = below.iter().filter(|(_, b, _)| same_row(b, nearest));
+    let aligned = row_below.clone().find(|(_, b, _)| b.x >= a.x - margin);
+    let leftmost = row_below.min_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let (next, b, _) = aligned.or(leftmost)?;
+    let edge = others()
+        .filter(|(_, r)| r.x >= b.x - margin && r.x < a.right())
+        .map(|(_, r)| r.right())
+        .fold(a.right(), f32::max);
+    // Up to where the next row could have been broken itself has to be too
+    // long for this one.
+    if a.right() + first_piece(&texts[*next]) <= edge - 0.5 * letter {
+        return None;
+    }
+    let sign = texts[run]
+        .chars
+        .last()
+        .is_some_and(|c| BREAK_AFTER.contains(*c));
+    let at_edge = others()
+        .filter(|(_, r)| r.x >= b.x - margin && r.x < a.right() && !same_row(r, &a))
+        .filter(|(_, r)| (r.right() - a.right()).abs() <= letter)
+        .count();
+    Some(Next {
+        run: *next,
+        inside: sign || a.right() + FULL * letter > edge,
+        edge,
+        slack: FULL * letter,
+        sure: a.right() + letter > edge && at_edge >= ROWS_AT_EDGE,
+    })
+}
+
+fn same_row(a: &Rect, b: &Rect) -> bool {
+    a.bottom().min(b.bottom()) - a.y.max(b.y) >= 0.5 * a.height.min(b.height)
+}
+
+/// How wide the text is up to where a row could be broken: a space or a dash.
+fn first_piece(text: &Text) -> f32 {
+    let Some(word) = text.words.first() else {
+        return 0.0;
+    };
+    let letters = word.text.chars().count().max(1) as f32;
+    let sign = word.text.chars().position(|c| c == '-');
+    let piece = sign.map_or(letters, |sign| (sign + 1) as f32);
+    word.rect.width * piece / letters
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::detect;
+    use super::super::testing::{CHAR, key, layout, shifted};
+    use super::*;
+    use crate::{Line, Reading};
+
+    /// `text` in a code font, from letter `column` of row `row`.
+    fn at(column: usize, row: usize, text: &str) -> Line {
+        let words: Vec<&str> = text.split(' ').collect();
+        let line = layout(&words, CHAR, 15.0 * row as f32);
+        shifted(line, CHAR * column as f32)
+    }
+
+    fn rows(rows: &[&str]) -> Vec<Line> {
+        let rows = rows.iter().enumerate();
+        rows.map(|(row, text)| at(0, row, text)).collect()
+    }
+
+    /// `lines` in a terminal, which breaks them after `columns` letters.
+    fn terminal(columns: usize, lines: &[&str]) -> Vec<Line> {
+        let mut broken: Vec<String> = Vec::new();
+        for line in lines {
+            let letters: Vec<char> = line.chars().collect();
+            broken.extend(letters.chunks(columns).map(|row| row.iter().collect()));
+        }
+        rows(&broken.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    fn found_with(lines: Vec<Line>, own_words: &[&str]) -> Vec<String> {
+        let reading = Reading {
+            lines,
+            ..Reading::default()
+        };
+        let found = detect(&reading, &WordList::new(own_words)).into_iter();
+        found.map(|finding| finding.text).collect()
+    }
+
+    fn found(lines: Vec<Line>) -> Vec<String> {
+        found_with(lines, &[])
+    }
+
+    #[test]
+    fn a_value_broken_anywhere_is_found() {
+        let url = format!("postgres://app:{}@db.example.com:5432/users", key("", 14));
+        for (name, value) in [
+            ("failed sign-in for ", "lena.fischer@example.com"),
+            ("connected to ", "203.0.113.77"),
+            ("connected to ", "2001:db8:85a3::8a2e:370:7334"),
+            ("GITHUB_TOKEN=", &key("ghp_", 36)),
+            ("remote: rejected ", &key("ghp_", 36)),
+            ("API_KEY=", &key("", 40)),
+            ("API_KEY=", "9c1185a5c5e9fc54612808977ee8f548b2258d31"),
+            ("DB_PASSWORD=", "Winter-2026!"),
+            ("DATABASE_URL=", &url),
+            ("call ", "+1 (415) 555-0132"),
+            ("card ", "4111 1111 1111 1111"),
+        ] {
+            let before = format!("2026-04-07 08:12:55 INFO worker-3 {name}");
+            for k in (1..value.len()).step_by(3) {
+                let columns = before.len() + k;
+                let full = "=".repeat(columns);
+                let line = format!("{before}{value} now");
+                let found = found(terminal(columns, &[&full, &full, &line, "$ ls"]));
+                let text = found.concat().replace('\n', "");
+                // A few last letters may as well be a word of their own.
+                let whole = value.starts_with(&text) && value.len() - text.len() < 8;
+                assert!(
+                    found.len() == 1 && whole,
+                    "{} | {}: {found:?}",
+                    &value[..k],
+                    &value[k..]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_goes_on_over_many_rows() {
+        // In a terminal, under where its line starts.
+        let secret = key("", 200);
+        let line = format!("  \"SessionToken\": \"{secret}\",");
+        let token = found(terminal(
+            48,
+            &["$ aws sts get-session-token", &line, "$ ls"],
+        ));
+        assert_eq!(token.concat().replace('\n', ""), secret);
+        assert_eq!(token[0].lines().count(), 5);
+
+        // The second time without its name.
+        let value = &secret[..40];
+        let lines = terminal(
+            44,
+            &[
+                &format!("$ export API_KEY={value}"),
+                "$ echo it is $API_KEY",
+                &format!("it is {value}"),
+            ],
+        );
+        let twice = vec![
+            format!("{}\n{}", &value[..27], &value[27..]),
+            format!("{}\n{}", &value[..38], &value[38..]),
+        ];
+        assert_eq!(found(lines), twice);
+
+        // Under a line that ends in a sign, and then its first row again.
+        let (first, second) = (&secret[..40], &secret[40..60]);
+        let mut lines = rows(&[
+            "here's the token from the logs:",
+            first,
+            second,
+            "Hiroshi Larsson 3:29 PM",
+        ]);
+        lines.push(at(0, 6, first));
+        assert_eq!(
+            found(lines),
+            vec![format!("{first}\n{second}"), first.to_string()]
+        );
+
+        // Next to its name, and under itself.
+        let lines = vec![
+            at(0, 0, "Name"),
+            at(20, 0, "billing production"),
+            at(0, 2, "Secret key"),
+            at(20, 2, first),
+            at(20, 3, second),
+            at(0, 5, "Created"),
+            at(20, 5, "7 Apr 2026"),
+        ];
+        assert_eq!(found(lines), vec![format!("{first}\n{second}")]);
+
+        // Next to line numbers.
+        let lines = vec![
+            at(0, 0, "11"),
+            at(4, 0, "[default]"),
+            at(0, 1, "12"),
+            at(4, 1, &format!("aws_secret_access_key={first}")),
+            at(4, 2, second),
+            at(0, 3, "13"),
+            at(4, 3, "region=eu-north-1"),
+        ];
+        assert_eq!(found(lines), vec![format!("{first}\n{second}")]);
+    }
+
+    #[test]
+    fn a_value_broken_at_a_space_is_found() {
+        for (value, own_word) in [
+            ("(415) 555-0132", ""),
+            ("+44 7700 900123", ""),
+            ("4111 1111 1111 1111", ""),
+            ("Granite Systems", "granite systems"),
+        ] {
+            let breaks = value.match_indices(' ').map(|(k, _)| k);
+            for k in breaks {
+                let (first, rest) = (&value[..k], &value[k + 1..]);
+                let lines = rows(&[
+                    &format!("Please ask for the invoice from {first}"),
+                    &format!("{rest} before Friday, so that we"),
+                    "can close the books in time.",
+                ]);
+                let found = found_with(lines, &[own_word]);
+                assert_eq!(found, vec![format!("{first}\n{rest}")]);
+            }
+        }
+        // The name on one row, the value on the next.
+        let lines = rows(&[
+            "Welcome to the team! Your first password is",
+            "correct-horse-9 and you can change it later.",
+        ]);
+        assert_eq!(found(lines), vec!["correct-horse-9"]);
+    }
+
+    #[test]
+    fn rows_that_dont_go_on_stay_apart() {
+        let token = key("ghp_", 36);
+        let set = format!("$ export GITHUB_TOKEN={token}");
+        let secret = key("", 40);
+        let env = format!("API_KEY={secret}");
+        let id = "9c1185a5c5e9fc54612808977ee8f548b2258d319c1185a5c5e9fc54612808ab";
+        for (lines, want) in [
+            // The next line of a file, a log or a terminal
+            (vec![&*set, "$ git push origin main"], vec![&*token]),
+            (vec![&env, "DB_HOST=db.example.com"], vec![&secret]),
+            (
+                vec![&env, "2026-04-07 08:12:55 INFO started"],
+                vec![&secret],
+            ),
+            (vec![&env, "lena@build-7:~/app$ ls"], vec![&secret]),
+            (vec![&env, "production settings end here"], vec![&secret]),
+            (vec![&env, "#[cfg(windows)]"], vec![&secret]),
+            // Two addresses, one below the other
+            (
+                vec!["lena@example.com", "max@example.org"],
+                vec!["lena@example.com", "max@example.org"],
+            ),
+            (
+                vec!["please write to", "lena@example.com"],
+                vec!["lena@example.com"],
+            ),
+            // Columns of numbers
+            (vec!["4111", "1111", "1111", "1111"], vec![]),
+            (vec!["415", "555", "0132"], vec![]),
+            // Room left for what comes next
+            (
+                vec![
+                    "connected to 203.0.113.",
+                    "77 refused",
+                    "a row that shows how wide it is",
+                ],
+                vec![],
+            ),
+            // A command and what it prints
+            (
+                vec![
+                    "$ docker run -d -e POSTGRES_PASSWORD=Wint3r!2026 postgres:17 now",
+                    id,
+                ],
+                vec!["Wint3r!2026"],
+            ),
+        ] {
+            assert_eq!(found(rows(&lines)), want, "{lines:?}");
+        }
+        // Code that's cut off at the edge.
+        let lines = vec![
+            at(0, 0, "impl Session {"),
+            at(4, 1, "pub fn rotate(&mut self, token:"),
+            at(0, 2, "#[cfg(feature = \"std\")]"),
+        ];
+        assert_eq!(found(lines), Vec::<String>::new());
+        // A window beside another.
+        let lines = vec![
+            at(0, 0, "connected to 203.0.113."),
+            at(30, 0, "Files"),
+            at(30, 1, "77 changed"),
+        ];
+        assert_eq!(found(lines), Vec::<String>::new());
+    }
+}

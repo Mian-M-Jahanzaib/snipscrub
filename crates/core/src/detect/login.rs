@@ -7,8 +7,8 @@
 use super::named;
 use super::{Match, SOFT, Text, number};
 
-const URL: &str = "url-with-password";
-const CONNECTION: &str = "connection-string";
+pub(super) const URL: &str = "url-with-password";
+pub(super) const CONNECTION: &str = "connection-string";
 /// The longest user name and password a URL is searched for.
 const LONGEST: usize = 128;
 /// What ends a URL, besides a space.

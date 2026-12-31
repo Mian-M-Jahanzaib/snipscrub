@@ -26,7 +26,7 @@ Last measured: with the rest of the pipeline, under M2.
 status: in progress
 
 - [x] All v0.1 detectors ([0004](decisions/0004-v0-1-detects-a-short-list.md)), one file each, copied from a template: more key formats ([0018](decisions/0018-known-formats-are-a-table.md)); IP addresses, card and phone numbers ([0012](decisions/0012-numbers-count-by-shape-and-context.md)); passwords, logins in URLs and the user's own words ([0013](decisions/0013-names-give-secrets-away.md)); cells of tables ([0016](decisions/0016-a-column-tells-what-its-cells-hold.md))
-- [ ] Find the rest of a value that wraps onto the next row. So far the rules stop where its first row ends, except in private keys
+- [x] Find the rest of a value that wraps onto the next row ([0019](decisions/0019-rows-that-wrap-are-read-together.md))
 - [x] Burn: solid fill plus fresh PNG ([0005](decisions/0005-solid-fill-redaction.md))
 - [x] Verify: read the output again and confirm nothing covered is readable ([0015](decisions/0015-look-again-until-nothing-shows.md))
 - [x] `snipscrub clean` (`scan` came with the first rules)
@@ -37,24 +37,24 @@ Check: eval numbers meet the bar set in M1, and CI is green.
 
 Last measured (2026-12-31, 1x, both passes with the line model):
 
-| | ScreenLeak sample | generated set 1 | generated set 4 |
+| | ScreenLeak sample | generated set 1 | generated set 5 |
 |---|---|---|---|
 | screenshots | 30 | 200 | 340 |
-| labeled v0.1 values | 48 | 1,760 | 3,027 |
-| read exactly | 90% | 88% | 87% |
-| read exactly or with a few wrong characters | 100% | 99% | 97% |
-| average similarity | 0.996 | 0.993 | 0.990 |
-| skipped | 0 | 1 | 2 |
-| covered by the rules | 100% of 39 | 99% | 93% |
-| look-alikes the rules mark | none labeled | 1 of 908 | 10 of 1,478 |
-| look-alikes hidden by `clean` | none labeled | 1 of 908 | 13 of 1,478 |
-| still show after `clean` | 0 | 0 | 198 |
-| half hidden after `clean` | 0 | 2 | 10 |
-| time to read an image (median / slowest) | 159 / 410 ms | 313 / 2121 ms | 292 / 1829 ms |
-| time to clean an image (median / slowest) | 275 / 585 ms | 408 / 2694 ms | not measured alone |
+| labeled v0.1 values | 48 | 1,760 | 3,080 |
+| read exactly | 90% | 88% | 89% |
+| read exactly or with a few wrong characters | 100% | 99% | 98% |
+| average similarity | 0.996 | 0.993 | 0.991 |
+| skipped | 0 | 1 | 1 |
+| covered by the rules | 100% of 39 | 99% | 97% |
+| look-alikes the rules mark | none labeled | 1 of 908 | 12 of 1,540 |
+| look-alikes hidden by `clean` | none labeled | 1 of 908 | 12 of 1,540 |
+| still show after `clean` | 0 | 0 | 75 |
+| half hidden after `clean` | 0 | 2 | 7 |
+| time to read an image (median / slowest) | 159 / 410 ms | 313 / 2121 ms | 281 / 1856 ms |
+| time to clean an image (median / slowest) | 275 / 585 ms | 408 / 2694 ms | 356 / 2104 ms |
 
-- The rules have been fixed for what they missed in the sample and in set 1, but not in set 4. Only set 4 says how they do on screenshots they haven't seen.
-- Set 4 (`generate --seed 4 --count 340`) also has the newer kinds of screens, with values that wrap. Each row of those counts as a value, and later rows are 133 of the 213 the rules miss there.
+- The rules have been fixed for what they missed in the sample and in set 1, but not in set 5. Only set 5 says how they do on screenshots they haven't seen.
+- Set 5 (`generate --seed 5 --count 340`) also has the newer kinds of screens, with values that wrap. Each row of those counts as a value, and they're 35 of the 87 the rules miss there.
 - Set 1 was made before those (`--seed 1`), and the same seed gives other pages now.
 
 ## M3 - Tray app (weeks 7-10)

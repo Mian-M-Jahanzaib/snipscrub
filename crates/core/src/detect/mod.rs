@@ -3,7 +3,8 @@
 //!
 //! Rules see one run of text at a time: a line's words, joined with what
 //! other passes read right beside them on the same row, after look-alike
-//! cleanup (`clean`). `private_key` sees every run, as a key spans many
+//! cleanup (`clean`). Where a row goes on in the next one, they see those
+//! together too (`wrap`). `private_key` sees every run, as a key spans many
 //! lines. A rule matches a value's shape (a known prefix, a length, the
 //! characters it's made of) rather than exact text, so a misread character
 //! inside a key doesn't stop it being found (docs/decisions/0008, 0010).
@@ -28,6 +29,7 @@ mod phone;
 mod private_key;
 mod table;
 mod word_list;
+mod wrap;
 
 use std::ops::Range;
 
@@ -35,6 +37,7 @@ use crate::{Line, Pass, Reading, Rect, Word};
 
 pub use clean::clean;
 pub use word_list::WordList;
+use wrap::Wraps;
 
 /// Gaps between two words, in line heights, under which Windows OCR split
 /// one piece of text in two: under `TIGHT` always, and under `GLUED` when a
@@ -98,11 +101,12 @@ pub struct Finding {
 /// user's own words.
 pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
-    let mut hits = in_runs(&texts, own_words);
-    hits.extend(named::find_apart(&texts));
-    hits.extend(private_key::find(&texts));
+    let wraps = Wraps::new(&texts);
+    let mut hits = private_key::find(&texts);
+    hits.extend(in_runs(&texts, &wraps, own_words));
+    hits.extend(named::find_apart(&texts, &wraps));
     hits.extend(table::find(&texts, &hits));
-    hits.extend(named::find_again(&texts, &hits));
+    hits.extend(named::find_again(&texts, &wraps, &hits));
     findings(&texts, hits)
 }
 
@@ -112,13 +116,15 @@ pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
 /// each take the next text beside or below them for theirs.
 pub fn detect_left(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
-    let mut hits = in_runs(&texts, own_words);
-    hits.extend(private_key::find(&texts));
+    let mut hits = private_key::find(&texts);
+    hits.extend(in_runs(&texts, &Wraps::new(&texts), own_words));
+    hits.retain(|hit| !wrap::named_above(&texts, hit));
     findings(&texts, hits)
 }
 
-/// What the rules that see one run of text at a time find.
-fn in_runs(texts: &[Text], own_words: &WordList) -> Vec<Hit> {
+/// What the rules that see one run of text at a time find, in each run and in
+/// those that go on in the next row.
+fn in_runs(texts: &[Text], wraps: &Wraps, own_words: &WordList) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
         let found = RULES.iter().flat_map(|find| find(text));
@@ -129,6 +135,7 @@ fn in_runs(texts: &[Text], own_words: &WordList) -> Vec<Hit> {
             boxes: None,
         }));
     }
+    hits.extend(wrap::find(texts, wraps, &hits, own_words));
     hits
 }
 
@@ -170,6 +177,7 @@ struct Hit {
 
 /// One run of text after look-alike cleanup, and where each character came
 /// from.
+#[derive(Default)]
 struct Text<'a> {
     words: Vec<&'a Word>,
     /// The cleaned characters. Words are joined by a space, by `SOFT`, or by
@@ -189,13 +197,7 @@ impl<'a> Text<'a> {
     /// The text of `pieces`: lines on one row, left to right, each starting
     /// where the one before ends or a little after.
     fn new(pieces: &[&'a Line]) -> Self {
-        let mut text = Text {
-            words: Vec::new(),
-            chars: Vec::new(),
-            from: Vec::new(),
-            stray: Vec::new(),
-            cuts: Vec::new(),
-        };
+        let mut text = Text::default();
         // The last word, and which piece it's in.
         let mut before: Option<(&Word, usize)> = None;
         for (p, line) in pieces.iter().enumerate() {
@@ -234,6 +236,18 @@ impl<'a> Text<'a> {
     fn space(&mut self, c: char) {
         self.chars.push(c);
         self.from.push(None);
+    }
+
+    /// Puts the text of `next`, a row further down, after this one's.
+    fn append(&mut self, next: &Text<'a>) {
+        let (words, chars) = (self.words.len(), self.chars.len());
+        let from = next.from.iter();
+        self.from
+            .extend(from.map(|from| from.map(|(word, i)| (words + word, i))));
+        self.words.extend(&next.words);
+        self.chars.extend(&next.chars);
+        self.stray.extend(next.stray.iter().map(|k| chars + k));
+        self.cuts.extend(next.cuts.iter().map(|k| chars + k));
     }
 
     /// The characters in `range`, soft spaces left out.
@@ -587,7 +601,7 @@ mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{CHAR, glued, layout, shifted, spaced};
+    use super::testing::{CHAR, glued, layout, lowered, shifted, spaced};
     use super::*;
 
     fn text_of(line: &Line) -> String {
@@ -695,22 +709,28 @@ mod tests {
 
     #[test]
     fn a_name_whose_value_is_painted_over_takes_no_other() {
-        let below = |mut line: Line| {
-            line.words.iter_mut().for_each(|w| w.rect.y += 15.0);
-            line
-        };
-        let reading = Reading {
-            lines: vec![
+        let below = |line| lowered(line, 15.0);
+        let rules = |found: Vec<Finding>| found.iter().map(|f| f.rule).collect::<Vec<_>>();
+        let none = WordList::default();
+        for lines in [
+            vec![
                 spaced(&["Bearer"]),
                 below(spaced(&["build-7f3a9c5e7b1d"])),
                 below(shifted(spaced(&["lena@example.com"]), 300.0)),
             ],
-            ..Reading::default()
-        };
-        let rules = |found: Vec<Finding>| found.iter().map(|f| f.rule).collect::<Vec<_>>();
-        let none = WordList::default();
-        assert_eq!(rules(detect(&reading, &none)), vec!["email", "secret"]);
-        assert_eq!(rules(detect_left(&reading, &none)), vec!["email"]);
+            // At the end of a full row
+            vec![
+                spaced(&["08:12:55", "Authorization:", "Bearer"]),
+                below(spaced(&["build-7f3a9c5e7b1d", "lena@example.com"])),
+            ],
+        ] {
+            let reading = Reading {
+                lines,
+                ..Reading::default()
+            };
+            assert_eq!(rules(detect(&reading, &none)), vec!["email", "secret"]);
+            assert_eq!(rules(detect_left(&reading, &none)), vec!["email"]);
+        }
     }
 
     #[test]
