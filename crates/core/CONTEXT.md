@@ -29,7 +29,7 @@ Do NOT load: `crates/cli/`, `eval/`.
 
 - From the read step, a `Reading`: lines of `Word { text, rect }`, each marked with what found it (`Pass::First`, `Second`, `Model` or `CodeLine`), plus the areas the second pass re-read and those still unreadable (for the user to review).
 - From the detect step, a `Finding { rule, text, rects }` for each value found: the rule's name, the text it matched, and the boxes to cover.
-- From `clean`, a `Cleaned { image, findings, unreadable }`: the painted image, what was painted over, and the areas nobody could read, which are left as they are for the caller to decide about. An error means there's no image that's safe to share. `burn::to_png` turns the image into the file to save.
+- From `clean`, a `Cleaned { image, findings, unreadable }`: the painted image, what was painted over, and the areas nobody could read, which are left as they are for the caller to decide about. An error means there's no image that's safe to share. `burn::to_png` turns the image into the file to save. `clean_and_warn` does the same, and calls a function of the caller's as soon as a first quick look finds something ([0021](../../docs/decisions/0021-copied-pictures-are-swapped.md)).
 
 ## Adding a rule
 

@@ -4,9 +4,11 @@ export default function App() {
     <main>
       <h1>SnipScrub is running</h1>
       <p>
-        It waits in the notification area. Checking screenshots comes next:
-        this window will show what was hidden in your latest one.
+        It checks every picture you copy. If there's something private in one, a
+        clean one takes its place. This window will show what was hidden: that
+        comes next.
       </p>
+      <p>To get the original back, right-click the tray icon.</p>
       <p className="hint">
         Closing this window keeps SnipScrub running. To stop it, choose Quit
         from the tray icon's menu.

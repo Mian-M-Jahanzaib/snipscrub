@@ -3,7 +3,8 @@
 # network connections, which there must be none of (docs/decisions/0007, 0011).
 #
 # Run it with `npm run check` after `npm run tauri build`. It takes about half a
-# minute, and only touches windows and processes of the copy it starts.
+# minute, and only touches windows and processes of the copy it starts. Like any
+# copy, that one cleans a picture it finds on the clipboard.
 
 param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\snipscrub-app.exe'),

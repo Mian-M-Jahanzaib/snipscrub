@@ -61,10 +61,11 @@ Last measured (2026-12-31, 1x, both passes with the line model):
 
 ## M3 - Tray app (weeks 7-10)
 
-status: not started
+status: in progress
 
-- [ ] Clipboard listener and Screenshots-folder watcher
-- [ ] Auto-hide with a Review / Undo notification ([0003](decisions/0003-auto-hide-by-default.md))
+- [x] Clipboard listener: a copied picture with something private in it is swapped for a clean one, and the tray menu brings the original back ([0021](decisions/0021-copied-pictures-are-swapped.md))
+- [ ] A notification with Review and Undo ([0003](decisions/0003-auto-hide-by-default.md))
+- [ ] Screenshots-folder watcher
 - [ ] Review window (React): a toggle per item, draw your own box, copy or save
 - [ ] Keep the web view's crash reports on the PC and delete them, before the review window shows a screenshot ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
 - [ ] Only one copy of the app runs at a time

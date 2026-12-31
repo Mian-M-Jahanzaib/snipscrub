@@ -2763,9 +2763,11 @@ dependencies = [
 name = "snipscrub-app"
 version = "0.0.1"
 dependencies = [
+ "image",
  "snipscrub-core",
  "tauri",
  "tauri-build",
+ "windows 0.101.0",
 ]
 
 [[package]]

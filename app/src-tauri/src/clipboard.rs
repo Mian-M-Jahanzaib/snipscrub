@@ -1,0 +1,251 @@
+//! Windows' clipboard: the picture on it, and putting another in its place.
+
+use std::io::Cursor;
+use std::slice;
+
+use image::codecs::bmp::BmpDecoder;
+use image::error::{DecodingError, ImageFormatHint};
+use image::{DynamicImage, ImageError, ImageFormat, ImageResult, RgbaImage};
+use snipscrub_core::burn;
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, QS_SENDMESSAGE,
+};
+use windows::core::{Error, Result, w};
+
+/// Windows' numbers for a bitmap, which is a BMP file without the header of
+/// the file, and for text.
+const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+/// How long the header of a BMP file is.
+const FILE_HEADER: usize = 14;
+/// The longest pause, in milliseconds, before trying to open the clipboard
+/// again.
+const LONGEST_PAUSE: u32 = 200;
+
+/// The number of the format that most programs copy a PNG file as.
+fn png() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("PNG")) }
+}
+
+/// The number of the format that Office programs copy shapes, charts and
+/// pictures of a document as, so they can be changed where they're pasted.
+pub fn office_shapes() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("Art::GVML ClipFormat")) }
+}
+
+/// A picture as it is on the clipboard: the data of each format it's there
+/// in, with the format's number. That's a PNG file, a bitmap, or both.
+#[derive(PartialEq)]
+pub struct Picture(Vec<(u32, Vec<u8>)>);
+
+impl Picture {
+    /// `image` in both formats, for programs that know only one of them.
+    pub fn of(image: &RgbaImage) -> ImageResult<Self> {
+        let colors = DynamicImage::ImageRgba8(image.clone()).into_rgb8();
+        let mut file = Vec::new();
+        colors.write_to(&mut Cursor::new(&mut file), ImageFormat::Bmp)?;
+        let bitmap = file.split_off(FILE_HEADER);
+        Ok(Self(vec![(png(), burn::to_png(image)?), (CF_DIB, bitmap)]))
+    }
+
+    /// Its pixels, from the first format that can be read.
+    pub fn image(&self) -> ImageResult<RgbaImage> {
+        let nothing = DecodingError::new(ImageFormatHint::Unknown, "an empty picture");
+        let mut result = Err(ImageError::Decoding(nothing));
+        for (format, data) in &self.0 {
+            let data = Cursor::new(data);
+            result = if *format == CF_DIB {
+                BmpDecoder::new_without_file_header(data).and_then(DynamicImage::from_decoder)
+            } else {
+                image::load(data, ImageFormat::Png)
+            };
+            if result.is_ok() {
+                break;
+            }
+        }
+        let mut image = result?.into_rgba8();
+        // Some programs don't fill in how see-through a pixel is. Others then
+        // show the picture as it is, and here it must not pass for an empty one.
+        if image.pixels().all(|pixel| pixel[3] == 0) {
+            image.pixels_mut().for_each(|pixel| pixel[3] = 255);
+        }
+        Ok(image)
+    }
+}
+
+/// Whether what's on the clipboard now was put there by `window`.
+pub fn is_from(window: HWND) -> bool {
+    unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window)
+}
+
+#[cfg(test)]
+impl Picture {
+    pub fn raw(parts: Vec<(u32, Vec<u8>)>) -> Self {
+        Self(parts)
+    }
+
+    pub fn into_raw(self) -> Vec<(u32, Vec<u8>)> {
+        self.0
+    }
+}
+
+/// The clipboard while it's open. No other program can look at it or change
+/// it until this is dropped.
+pub struct Open(());
+
+impl Open {
+    /// Opens it for `window`, a window of this thread that owns what's put
+    /// there. Waits while another program has it open.
+    pub fn by(window: HWND) -> Self {
+        let mut pause = 1;
+        while unsafe { OpenClipboard(Some(window)) }.is_err() {
+            // The program that has it open may be waiting for the window that
+            // owns what's there. If that's this one, it has to answer.
+            unsafe {
+                MsgWaitForMultipleObjects(None, false, pause, QS_SENDMESSAGE);
+                let _ = PeekMessageW(
+                    &mut MSG::default(),
+                    None,
+                    0,
+                    0,
+                    PM_NOREMOVE | PM_QS_SENDMESSAGE,
+                );
+            }
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+        Self(())
+    }
+
+    /// The picture on it, unless it only stands in for something else. Cells
+    /// of a spreadsheet, for example, are copied as text and as a picture of
+    /// them, and nobody who pastes them into another sheet wants the picture.
+    pub fn picture(&self) -> Option<Picture> {
+        let has = |format: &u32| unsafe { IsClipboardFormatAvailable(*format) }.is_ok();
+        if has(&CF_UNICODETEXT) || has(&office_shapes()) {
+            return None;
+        }
+        // Windows makes a bitmap in this format out of all other kinds.
+        let formats = [png(), CF_DIB].into_iter().filter(has);
+        let parts: Vec<_> = formats
+            .filter_map(|format| Some((format, read(format)?)))
+            .collect();
+        (!parts.is_empty()).then_some(Picture(parts))
+    }
+
+    /// Puts `picture` on it, in place of everything that's there.
+    pub fn put(&self, picture: &Picture) -> Result<()> {
+        self.clear()?;
+        for (format, data) in &picture.0 {
+            let memory = memory(data)?;
+            // From here on the memory is the clipboard's, unless this fails.
+            if let Err(error) = unsafe { SetClipboardData(*format, Some(HANDLE(memory.0))) } {
+                let _ = unsafe { GlobalFree(Some(memory)) };
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes everything off it.
+    pub fn clear(&self) -> Result<()> {
+        unsafe { EmptyClipboard() }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+/// A copy of what's on the open clipboard in `format`.
+fn read(format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        // This memory stays the clipboard's.
+        let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
+        let start = GlobalLock(memory).cast::<u8>();
+        if start.is_null() {
+            return None;
+        }
+        let data = slice::from_raw_parts(start, GlobalSize(memory)).to_vec();
+        let _ = GlobalUnlock(memory);
+        Some(data)
+    }
+}
+
+/// A copy of `data` in the kind of memory the clipboard takes.
+fn memory(data: &[u8]) -> Result<HGLOBAL> {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
+        let start = GlobalLock(memory).cast::<u8>();
+        if start.is_null() {
+            let error = Error::from_thread();
+            let _ = GlobalFree(Some(memory));
+            return Err(error);
+        }
+        start.copy_from_nonoverlapping(data.as_ptr(), data.len());
+        let _ = GlobalUnlock(memory);
+        Ok(memory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    /// A picture where every pixel has its own color.
+    fn busy(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            Rgba([x as u8, y as u8, (x * 7 + y * 13) as u8, 255])
+        })
+    }
+
+    #[test]
+    fn both_formats_hold_the_same_pixels() {
+        // Rows of a bitmap end at a multiple of 4 bytes.
+        for width in 1..=5 {
+            let image = busy(width, 3);
+            let Picture(parts) = Picture::of(&image).expect("formats");
+            assert_eq!(parts.len(), 2);
+            for part in parts {
+                let format = part.0;
+                let read = Picture(vec![part]).image().expect("pixels");
+                assert!(read == image, "format {format}, {width} pixels wide");
+            }
+        }
+    }
+
+    #[test]
+    fn reads_the_format_it_can() {
+        let image = busy(4, 4);
+        let Picture(mut parts) = Picture::of(&image).expect("formats");
+        parts[0].1 = b"no PNG file".to_vec();
+        assert!(Picture(parts).image().expect("pixels") == image);
+        assert!(
+            Picture(vec![(CF_DIB, b"no bitmap".to_vec())])
+                .image()
+                .is_err()
+        );
+        assert!(Picture(Vec::new()).image().is_err());
+    }
+
+    #[test]
+    fn a_picture_with_no_opaque_pixel_is_no_empty_one() {
+        let mut image = busy(4, 4);
+        image.pixels_mut().for_each(|pixel| pixel[3] = 0);
+        let mut file = Vec::new();
+        let written = image.write_to(&mut Cursor::new(&mut file), ImageFormat::Png);
+        written.expect("PNG");
+        assert!(Picture(vec![(png(), file)]).image().expect("pixels") == busy(4, 4));
+    }
+}

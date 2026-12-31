@@ -167,7 +167,8 @@ impl Reader {
         self.fill_in(image, first, &mut Notes::default())
     }
 
-    fn fill_in(
+    /// The rest of `read_again`, after its first pass.
+    pub(crate) fn fill_in(
         &self,
         image: &RgbaImage,
         first: Vec<Line>,

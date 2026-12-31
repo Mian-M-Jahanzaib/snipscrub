@@ -1,11 +1,12 @@
 # app - the tray app
 
-One job: run SnipScrub in the notification area and show its window. So far that's a tray icon and a placeholder window: the clipboard listener, auto-hide and the review window come in M3 ([docs/plan.md](../docs/plan.md)).
+One job: run SnipScrub in the notification area, where it swaps every copied screenshot with something private in it for a clean one. Its window is a placeholder so far: the notification and the review window are still to come ([docs/plan.md](../docs/plan.md), M3).
 
 ## Inputs
 
-- Nothing from the user yet. It's built together with the pipeline in [crates/core](../crates/core/CONTEXT.md) but doesn't call it.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store).
+- The pictures somebody copies to the clipboard. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
+- `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`.
 
@@ -13,7 +14,10 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 
 | Path | What it does |
 |---|---|
-| `src-tauri/src/main.rs` | the Rust side: the tray icon and its menu, opening the window, staying in the tray when it closes |
+| `src-tauri/src/main.rs` | the tray icon and its menu, opening the window, staying in the tray when it closes, and cleaning a picture for the watch |
+| `src-tauri/src/watch.rs` | the watch on the clipboard: has each picture checked, and swaps it or takes it off |
+| `src-tauri/src/clipboard.rs` | reads the picture on the clipboard, and puts another in its place |
+| `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
 | `src-tauri/tauri.conf.json` | the app's name and id, where the page is, and the content-security policy |
 | `src/` | the window's page, in React and TypeScript |
 | `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`) |
@@ -22,8 +26,10 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 What happens in the app:
 
 1. It starts with no window, only the tray icon. New icons sit behind the `^` arrow next to the clock until the user drags them out.
-2. Right-click shows the menu: **Open SnipScrub** and **Quit**. Left-click opens the window too.
-3. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it.
+2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. A picture that can't be checked is taken off too.
+3. The icon says how much was hidden when the mouse is over it. The original stays in memory until the next copy: **Bring back the original** in the menu puts it back.
+4. Right-click shows the menu, which also has **Open SnipScrub** and **Quit**. Left-click opens the window too.
+5. Closing the window destroys its web view and leaves the app in the tray. Only Quit ends it.
 
 ## Run
 
@@ -47,8 +53,9 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 ## Adding to it
 
 - A package that makes network requests is never added, neither an npm one nor a Tauri plugin ([0007](../docs/decisions/0007-no-network-access.md)).
+- A test that needs the clipboard goes into `apart`, so it never touches the one of whoever runs it.
 - The page can't call any Rust code yet. When it needs to, allow just that command, in a file in `src-tauri/capabilities/`.
 
 ## Check
 
-`cargo test -p snipscrub-app` passes. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, and Quit ends it. The check needs a desktop with a taskbar, so it can't run in CI.
+`cargo test -p snipscrub-app` passes; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, and Quit ends it. The check needs a desktop with a taskbar, so it can't run in CI.

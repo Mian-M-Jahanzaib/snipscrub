@@ -4,7 +4,7 @@ use image::RgbaImage;
 
 use crate::detect::{Finding, WordList, detect};
 use crate::read::{Notes, ReadError, Reader};
-use crate::{Rect, burn, verify};
+use crate::{Reading, Rect, burn, verify};
 
 /// How many times the painted image is looked at again. Each time, whatever
 /// still shows is painted over too. One look finds what the first reading
@@ -40,9 +40,29 @@ pub fn clean(
     image: &RgbaImage,
     own_words: &WordList,
 ) -> Result<Cleaned, CleanError> {
+    clean_and_warn(reader, image, own_words, || ())
+}
+
+/// `clean`, for an image that somebody may send off in the meantime. `warn` is
+/// called as soon as a first quick look at it finds something private, which is
+/// nearly always long before the clean image is ready (docs/decisions/0021).
+pub fn clean_and_warn(
+    reader: &Reader,
+    image: &RgbaImage,
+    own_words: &WordList,
+    warn: impl FnOnce(),
+) -> Result<Cleaned, CleanError> {
     let mut image = burn::flatten(image);
     let mut notes = Notes::default();
-    let mut findings = detect(&reader.read_again(&image, &mut notes)?, own_words);
+    let lines = reader.first_pass(&image, 1.0)?;
+    let look = Reading {
+        lines: lines.clone(),
+        ..Reading::default()
+    };
+    if !detect(&look, own_words).is_empty() {
+        warn();
+    }
+    let mut findings = detect(&reader.fill_in(&image, lines, &mut notes)?, own_words);
     notes.painted = paint(&mut image, &findings);
     for _ in 0..LOOKS {
         let left = verify::look_again(reader, &image, own_words, &findings, &mut notes)?;
