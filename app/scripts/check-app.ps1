@@ -182,7 +182,8 @@ function Get-Saved($file) {
     Get-Pixels ([Drawing.Image]::FromStream([IO.MemoryStream]::new($content)))
 }
 function Click-Notice($button) {
-    $place = (Find-Text (Get-Notice) "^$button$").Current.BoundingRectangle
+    $found = Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ "^$button$" } } 20
+    $place = $found.Current.BoundingRectangle
     [Native]::Click($place.X + $place.Width / 2, $place.Y + $place.Height / 2)
 }
 function Test-Copying {
@@ -201,7 +202,6 @@ function Test-Copying {
     Assert-That ([Native]::GetForegroundWindow() -eq $front) 'the focus is where it was'
 
     [Windows.Forms.Clipboard]::SetImage($picture)
-    [void](Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ '^Review$' } } 20)
     Click-Notice 'Review'
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That (Wait-Until { Find-Text $window '^1 thing is hidden$' } 20) 'Review shows what was hidden'
