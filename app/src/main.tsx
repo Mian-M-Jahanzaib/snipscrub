@@ -6,7 +6,9 @@ import "./styles.css";
 
 // The browser's own menu has nothing to do with the app, but it can paste text.
 document.addEventListener("contextmenu", (event) => {
-  if (!(event.target instanceof HTMLTextAreaElement)) event.preventDefault();
+  const { target } = event;
+  const isText = target instanceof HTMLInputElement && target.type === "text";
+  if (!isText) event.preventDefault();
 });
 
 createRoot(document.getElementById("root")!).render(

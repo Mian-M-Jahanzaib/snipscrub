@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { changeSettings, loadSettings, sentence, type Settings } from "./api";
+import Words from "./Words";
 
 /** What the user can set, in a dialog over the rest of the window. */
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -36,7 +37,12 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
     <dialog ref={dialog} aria-labelledby="settings" onClose={onClose}>
       <h1 id="settings">Settings</h1>
       {settings && (
-        <>
+        <div>
+          <fieldset>
+            <legend>Your own words</legend>
+            <small>SnipScrub hides these too, from the next screenshot on.</small>
+            <Words words={settings.words} onChange={(words) => change({ words })} />
+          </fieldset>
           <fieldset>
             <legend>When a screenshot has something private in it</legend>
             <Option
@@ -85,22 +91,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
               The file stays as Windows saved it.
             </Option>
           </fieldset>
-          <label className="words">
-            Your own words
-            <small>
-              Names, clients, projects: from the next screenshot on, SnipScrub
-              hides these too. One per line.
-            </small>
-            <textarea
-              rows={6}
-              spellCheck={false}
-              value={settings.words.join("\n")}
-              onChange={({ target: { value } }) =>
-                change({ words: value === "" ? [] : value.split("\n") })
-              }
-            />
-          </label>
-        </>
+        </div>
       )}
       <footer>
         <p role="alert">{trouble}</p>
