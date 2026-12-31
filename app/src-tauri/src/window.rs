@@ -5,12 +5,13 @@ use std::error::Error;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 use crate::engine::Engine;
 
-/// The label Tauri knows the window by.
-const WINDOW: &str = "main";
+/// What Tauri knows the window by.
+pub const NAME: &str = "main";
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -37,12 +38,20 @@ fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
         environment,
         reports,
     } = engine(app)?;
-    let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, NAME, WebviewUrl::App("index.html".into()))
         .title("SnipScrub")
-        .inner_size(440.0, 280.0)
-        .resizable(false)
-        .maximizable(false)
+        .inner_size(1000.0, 640.0)
+        .min_inner_size(560.0, 360.0)
         .center()
+        // Until its page is there, it would be a white flash.
+        .visible(false)
+        .on_page_load(|window, page| {
+            if page.event() == PageLoadEvent::Finished {
+                let _ = show(window.app_handle());
+            }
+        })
+        // No printing, no reloading, no search bar.
+        .browser_accelerator_keys(false)
         .with_environment(environment)
         // Browsing data stays in memory, never in the web view's folder on disk.
         .incognito(true)
@@ -60,7 +69,7 @@ fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
 
 /// Brings the window to the front, if there's one.
 fn show<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<bool> {
-    let Some(window) = app.get_webview_window(WINDOW) else {
+    let Some(window) = app.get_webview_window(NAME) else {
         return Ok(false);
     };
     window.unminimize()?;
@@ -97,7 +106,7 @@ mod tests {
             .build(mock_context(noop_assets()))
             .expect("a mock app");
         assert!(!show(app.handle()).unwrap());
-        WebviewWindowBuilder::new(&app, WINDOW, WebviewUrl::default())
+        WebviewWindowBuilder::new(&app, NAME, WebviewUrl::default())
             .build()
             .unwrap();
         assert!(show(app.handle()).unwrap());

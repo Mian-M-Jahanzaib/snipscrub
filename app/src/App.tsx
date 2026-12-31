@@ -1,17 +1,90 @@
-// A placeholder: this window becomes the review window in M3.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { lastPicture, onNews, sentence, type LastPicture } from "./api";
+import Review from "./Review";
+
+type Shown = LastPicture | { kind: "failed"; why: string };
+
+/** Shows the picture that was copied last, and keeps up with new ones. */
 export default function App() {
+  const [shown, setShown] = useState<Shown>();
+  // Whether there's a newer picture, while the user still works on this one.
+  const [newer, setNewer] = useState(false);
+  // What's true right now, for news that comes at any time.
+  const now = useRef({ number: 0, changed: false });
+  const loading = useRef(Promise.resolve());
+
+  const load = useCallback(() => {
+    // One after the other, so the picture that was copied last is shown last.
+    loading.current = loading.current.then(async () => {
+      const next = await lastPicture().catch(
+        (error): Shown => ({ kind: "failed", why: String(error) }),
+      );
+      setNewer(false);
+      // A picture stays until there's another, also if text was copied since.
+      if (next.kind === "none" && now.current.number > 0) return;
+      now.current = { number: next.kind === "checked" ? next.number : 0, changed: false };
+      setShown(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    const listening = onNews((number) => {
+      // This one was copied again, so it's the newest.
+      if (number === now.current.number) setNewer(false);
+      else if (now.current.changed) setNewer(true);
+      else load();
+    });
+    // Not before it listens, or news could fall in between.
+    void listening.then(load);
+    return () => void listening.then((stop) => stop());
+  }, [load]);
+
+  useEffect(() => {
+    if (shown?.kind !== "unchecked") return;
+    // There won't be news if something else is copied before the check is over.
+    const timer = setTimeout(load, 1000);
+    return () => clearTimeout(timer);
+  }, [shown, load]);
+
+  const setChanged = useCallback((changed: boolean) => {
+    now.current.changed = changed;
+  }, []);
+
+  switch (shown?.kind) {
+    case undefined:
+      return null;
+    case "checked":
+      return (
+        <Review
+          key={shown.number}
+          picture={shown}
+          newer={newer}
+          onNewer={load}
+          onChanged={setChanged}
+        />
+      );
+    case "unchecked":
+      return <Message title="Checking the picture…" />;
+    case "failed":
+      return <Message title="Can't show the last picture" text={sentence(shown.why)} />;
+    case "none":
+      return (
+        <Message
+          title="Nothing to review"
+          text="Copy a screenshot, and it shows up here with everything private hidden."
+        />
+      );
+  }
+}
+
+function Message({ title, text }: { title: string; text?: string }) {
   return (
-    <main>
-      <h1>SnipScrub is running</h1>
-      <p>
-        It checks every picture you copy. If there's something private in one, a
-        clean one takes its place. This window will show what was hidden: that
-        comes next.
-      </p>
-      <p>To get the original back, right-click the tray icon.</p>
+    <main className="message">
+      <h1>{title}</h1>
+      {text && <p>{text}</p>}
       <p className="hint">
-        Closing this window keeps SnipScrub running. To stop it, choose Quit
-        from the tray icon's menu.
+        Closing this window keeps SnipScrub running. To stop it, choose Quit from
+        the tray icon's menu.
       </p>
     </main>
   );

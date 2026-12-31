@@ -136,7 +136,8 @@ try {
     $text = Wait-Until {
         $root = [Windows.Automation.AutomationElement]::FromHandle($window.Handle)
         $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
-            Where-Object { $_.Current.Name -eq 'SnipScrub is running' }
+            # It depends on what's on the clipboard.
+            Where-Object { $_.Current.Name -match '^Nothing |^Checking |^Couldn''t check | hidden$' }
     } 20
     Assert-That $text 'the window shows its page'
 

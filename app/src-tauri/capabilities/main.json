@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "All that the window's page can ask of the app.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-last-picture",
+    "allow-pixels",
+    "allow-copy-picture",
+    "allow-save-picture",
+    "allow-show-saved"
+  ]
+}

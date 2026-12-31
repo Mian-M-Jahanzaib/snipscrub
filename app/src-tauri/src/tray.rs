@@ -1,0 +1,83 @@
+//! The icon in the notification area, and its menu.
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::watch::{News, Watch};
+use crate::window;
+
+/// Menu item ids.
+const OPEN: &str = "open";
+const BRING_BACK: &str = "bring-back";
+const QUIT: &str = "quit";
+
+/// The longest text Windows shows for an icon.
+const TOOLTIP: usize = 127;
+
+/// The icon in the notification area, and the menu item that depends on what
+/// happened last.
+pub struct Tray<R: Runtime> {
+    icon: TrayIcon<R>,
+    bring_back: MenuItem<R>,
+}
+
+impl<R: Runtime> Tray<R> {
+    /// Adds the icon. Left-click opens the window; right-click shows the menu.
+    pub fn new(app: &AppHandle<R>) -> tauri::Result<Self> {
+        let open = MenuItem::with_id(app, OPEN, "Open SnipScrub", true, None::<&str>)?;
+        let text = "Bring back the original";
+        let bring_back = MenuItem::with_id(app, BRING_BACK, text, false, None::<&str>)?;
+        let quit = MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        let menu = Menu::with_items(app, &[&open, &bring_back, &separator, &quit])?;
+
+        let mut tray = TrayIconBuilder::with_id("main")
+            .tooltip(tooltip(&News::Over))
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .on_menu_event(|app, event| match event.id().as_ref() {
+                OPEN => window::open_soon(app),
+                BRING_BACK => app.state::<Watch>().bring_back(),
+                QUIT => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    window::open_soon(tray.app_handle());
+                }
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        Ok(Self {
+            icon: tray.build(app)?,
+            bring_back,
+        })
+    }
+
+    pub fn show(&self, news: &News) {
+        let _ = self.icon.set_tooltip(Some(tooltip(news)));
+        let is_kept = matches!(news, News::Hidden(_) | News::TakenOff(_));
+        let _ = self.bring_back.set_enabled(is_kept);
+    }
+}
+
+/// What the icon says when the mouse is over it.
+fn tooltip(news: &News) -> String {
+    let text = match news {
+        News::Hidden(1) => "SnipScrub hid 1 thing in the last screenshot".into(),
+        News::Hidden(count) => format!("SnipScrub hid {count} things in the last screenshot"),
+        News::TakenOff(why) => {
+            format!("SnipScrub couldn't check the last picture, so it's off the clipboard: {why}")
+        }
+        News::Fine => "SnipScrub found nothing private in the last screenshot".into(),
+        News::Over => "SnipScrub".into(),
+    };
+    text.chars().take(TOOLTIP).collect()
+}

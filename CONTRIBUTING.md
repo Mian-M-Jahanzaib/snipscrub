@@ -14,7 +14,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-GitHub runs them too, on every pull request. The tray app also needs [Node](https://nodejs.org) 22.12 or later: see [app/CONTEXT.md](app/CONTEXT.md).
+GitHub runs them too, on every pull request. The tray app also needs [Node](https://nodejs.org) 22.18 or later: see [app/CONTEXT.md](app/CONTEXT.md).
 
 [AGENTS.md](AGENTS.md) maps the repo, and every folder's `CONTEXT.md` explains what that folder does.
 

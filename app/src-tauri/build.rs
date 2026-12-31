@@ -1,3 +1,13 @@
+use tauri_build::{AppManifest, Attributes};
+
 fn main() {
-    tauri_build::build();
+    // The page may call these, and only as `capabilities/main.json` allows.
+    let commands = AppManifest::new().commands(&[
+        "last_picture",
+        "pixels",
+        "copy_picture",
+        "save_picture",
+        "show_saved",
+    ]);
+    tauri_build::try_build(Attributes::new().app_manifest(commands)).expect("a build script");
 }

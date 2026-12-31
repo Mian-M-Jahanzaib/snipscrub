@@ -2,7 +2,7 @@
 
 Hides API keys, passwords, emails and other secrets in your screenshots, automatically, before you paste them anywhere. Runs entirely on your PC.
 
-> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps copied ones for clean ones. Reviewing what was covered is still to come. Progress lives in [docs/plan.md](docs/plan.md).
+> **Status: early development.** There's nothing to install yet, but you can [build it from source](#build-from-source): the command-line tool cleans screenshots, and the tray app swaps copied ones for clean ones and lets you change what's covered. Notifications, settings and an installer are still to come. Progress lives in [docs/plan.md](docs/plan.md).
 
 ## The problem
 
@@ -43,7 +43,7 @@ cargo run --release -p snipscrub -- clean path\to\screenshot.png --out path\to\c
 
 That writes a copy with everything it found painted over, and leaves the original as it is. `scan` in place of `clean` only lists what it finds.
 
-The tray app also needs [Node](https://nodejs.org) 22.12 or later. `npm ci` and `npm run tauri build` in the `app` folder make `target\release\snipscrub-app.exe`. While it runs, look for its icon behind the `^` next to the clock.
+The tray app also needs [Node](https://nodejs.org) 22.18 or later. `npm ci` and `npm run tauri build` in the `app` folder make `target\release\snipscrub-app.exe`. While it runs, look for its icon behind the `^` next to the clock.
 
 ## License
 

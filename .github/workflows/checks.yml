@@ -44,11 +44,12 @@ jobs:
         run: bash .github/no-network.sh
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Build the tray app's page
+      - name: Build and test the tray app's page
         working-directory: app
         run: |
           npm ci --ignore-scripts
           npm run build
+          npm test
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test

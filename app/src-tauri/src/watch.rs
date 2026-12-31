@@ -9,6 +9,7 @@
 
 use std::panic::{self, AssertUnwindSafe};
 use std::process;
+use std::result;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, Sender};
 use std::thread;
@@ -17,21 +18,28 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, WM_APP, WM_CLIPBOARDUPDATE,
+    CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG, PM_NOREMOVE,
+    PeekMessageW, PostMessageW, SetTimer, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER,
 };
 use windows::core::{Result, w};
 
 use crate::clipboard::{Open, Picture, is_from};
+use crate::marks::{Choice, Found};
 
 /// How long the checker is kept after a picture, for the next one. It holds
 /// a lot of memory.
 const KEEP: Duration = Duration::from_secs(120);
 
-/// Messages to the hidden window: a picture was checked, and the user wants
-/// the original back.
-const CHECKED: u32 = WM_APP;
-const BRING_BACK: u32 = WM_APP + 1;
+/// How long a check may take. The longest so far took 11 seconds, for a 4K
+/// screen full of private things. Nobody would know of one that never ends,
+/// and no other picture would be checked anymore.
+pub const LIMIT: Duration = Duration::from_secs(60);
+
+/// Tells the hidden window that there are orders.
+const ORDERS: u32 = WM_APP;
+
+/// The timer that goes off when a check takes too long.
+const TOO_LONG: usize = 1;
 
 /// What a check says about a picture.
 pub enum Outcome {
@@ -39,8 +47,8 @@ pub enum Outcome {
     Private,
     /// There's nothing private in it.
     Fine,
-    /// This one shows nothing private, with this many things hidden.
-    Clean(Picture, usize),
+    /// This one shows nothing private, with these things hidden.
+    Clean(Picture, Vec<Found>),
     /// Nobody knows, and why.
     Unsure(String),
 }
@@ -50,65 +58,135 @@ pub enum Outcome {
 pub enum News {
     /// A clean one took its place, with this many things hidden.
     Hidden(usize),
+    /// It stays, as there's nothing private in it.
+    Fine,
     /// It couldn't be checked, so it was taken off the clipboard, and why.
     TakenOff(String),
     /// The original can't be brought back anymore, or it's back already.
     Over,
 }
 
+/// What's known about the last thing somebody copied.
+pub enum Last {
+    /// It's no picture, or there's more to it, such as the cells it shows.
+    Other,
+    /// It's still being checked, so there will be news.
+    Unchecked,
+    Checked(Checked),
+}
+
+/// What's private in a picture, or why nobody knows.
+type Verdict = result::Result<Arc<[Found]>, String>;
+
+/// A picture that was checked.
+#[derive(Clone)]
+pub struct Checked {
+    /// Which one it is, counted from when the program started.
+    pub number: u64,
+    pub original: Arc<Picture>,
+    pub found: Verdict,
+    /// What the user chose to hide, if they did.
+    pub choice: Option<Choice>,
+}
+
 /// The watch, which goes on until the program ends.
+#[derive(Clone)]
 pub struct Watch {
     /// The hidden window, as a number: a window's handle stays on its thread.
     window: isize,
+    orders: Sender<Order>,
+}
+
+/// What the thread of the hidden window is asked to do.
+enum Order {
+    /// A picture was checked, and that's its number.
+    Settle(u64, Outcome),
+    BringBack,
+    Last(Sender<Last>),
+    Copy(Picture, Checked, Sender<Result<()>>),
 }
 
 impl Watch {
-    /// Starts it. `checker` makes what checks a picture, and calls what it's
-    /// given with that if a first look finds something private. `tell` gets
-    /// the news, and mustn't keep the thread waiting.
+    /// Starts it. `checker` makes what checks a picture, which calls what it's
+    /// given with that if a first look finds something private. A check that
+    /// takes longer than `limit` is given up. `tell` gets the news and the
+    /// picture's number, and mustn't keep the thread waiting.
     pub fn start<C>(
-        checker: impl Fn() -> C + Send + 'static,
-        tell: impl Fn(News) + Send + 'static,
+        limit: Duration,
+        checker: impl Fn() -> C + Clone + Send + 'static,
+        tell: impl Fn(u64, News) + Send + 'static,
     ) -> Result<Self>
     where
         C: FnMut(&Picture, &dyn Fn()) -> Outcome,
     {
         let (ready, window) = mpsc::channel();
+        let (orders, to_do) = mpsc::channel();
+        let outcomes = orders.clone();
         thread::spawn(move || match hidden_window() {
             Ok(window) => {
                 let _ = ready.send(Ok(window.0 as isize));
-                let (to_check, pictures) = mpsc::channel();
-                let (outcomes, checked) = mpsc::channel();
-                let number = window.0 as isize;
-                thread::spawn(move || {
-                    check_all(&pictures, checker, |outcome| {
-                        let _ = outcomes.send(outcome);
-                        post(number, CHECKED);
+                let watch = Self {
+                    window: window.0 as isize,
+                    orders: outcomes,
+                };
+                let new_checks = move || {
+                    let (to_check, pictures) = mpsc::channel();
+                    let (watch, checker) = (watch.clone(), checker.clone());
+                    thread::spawn(move || {
+                        check_all(&pictures, checker, |number, outcome| {
+                            watch.order(Order::Settle(number, outcome));
+                        });
                     });
-                });
+                    to_check
+                };
                 let mut swapper = Swapper {
                     window,
-                    to_check,
+                    to_check: new_checks(),
+                    new_checks: Box::new(new_checks),
+                    limit,
                     tell: Box::new(tell),
                     count: 0,
+                    through: 0,
                     copied: None,
                 };
                 // What was copied before the program started counts too.
                 swapper.look();
-                swapper.work(&checked);
+                swapper.work(&to_do);
             }
             Err(error) => {
                 let _ = ready.send(Err(error));
             }
         });
         let window = window.recv().expect("the thread sends one or the other")?;
-        Ok(Self { window })
+        Ok(Self { window, orders })
     }
 
     /// Puts the original back on the clipboard, if a clean picture took its
     /// place, or none.
     pub fn bring_back(&self) {
-        post(self.window, BRING_BACK);
+        self.order(Order::BringBack);
+    }
+
+    pub fn last(&self) -> Last {
+        self.ask(Order::Last)
+    }
+
+    /// Puts `clean` on the clipboard: what the user's choice, which goes with
+    /// `checked`, makes of that picture.
+    pub fn copy(&self, clean: Picture, checked: Checked) -> Result<()> {
+        self.ask(|answer| Order::Copy(clean, checked, answer))
+    }
+
+    fn ask<T>(&self, order: impl FnOnce(Sender<T>) -> Order) -> T {
+        let (answer, wait) = mpsc::channel();
+        self.order(order(answer));
+        wait.recv().expect("the watch ends with the program")
+    }
+
+    fn order(&self, order: Order) {
+        let _ = self.orders.send(order);
+        let window = HWND(self.window as *mut _);
+        let _ = unsafe { PostMessageW(Some(window), ORDERS, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -134,17 +212,16 @@ pub fn hidden_window() -> Result<HWND> {
     }
 }
 
-fn post(window: isize, message: u32) {
-    let window = HWND(window as *mut _);
-    let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
-}
-
 /// A picture somebody copied.
 struct Copied {
     number: u64,
     original: Arc<Picture>,
     /// Whether it has been taken off the clipboard.
     gone: bool,
+    /// What the check says, once it's through.
+    found: Option<Verdict>,
+    /// What the user chose to hide, if they did.
+    choice: Option<Choice>,
 }
 
 /// Does all that has to do with the clipboard, on the thread of the hidden
@@ -152,11 +229,16 @@ struct Copied {
 struct Swapper {
     window: HWND,
     to_check: Sender<(u64, Arc<Picture>)>,
-    tell: Box<dyn Fn(News)>,
+    /// Starts another thread that checks, and returns the way to it.
+    new_checks: Box<dyn Fn() -> Sender<(u64, Arc<Picture>)>>,
+    limit: Duration,
+    tell: Box<dyn Fn(u64, News)>,
     /// How many pictures were copied so far.
     count: u64,
-    /// The last one, while it's being checked or can be brought back. It's
-    /// only kept in memory.
+    /// The last of them that needs no checking anymore.
+    through: u64,
+    /// The last one, until something else is copied. It's only kept in memory,
+    /// and not at all if there's nothing private in it.
     copied: Option<Copied>,
 }
 
@@ -169,18 +251,35 @@ impl Drop for Swapper {
 }
 
 impl Swapper {
-    fn work(&mut self, checked: &Receiver<(u64, Outcome)>) {
+    fn work(&mut self, orders: &Receiver<Order>) {
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
             match message.message {
                 WM_CLIPBOARDUPDATE => self.look(),
-                CHECKED => checked.try_iter().for_each(|(number, outcome)| {
-                    self.settle(number, outcome);
-                }),
-                BRING_BACK => self.bring_back(),
+                ORDERS => orders.try_iter().for_each(|order| self.obey(order)),
+                WM_TIMER => self.give_up(),
                 _ => {
                     unsafe { DispatchMessageW(&message) };
                 }
+            }
+        }
+    }
+
+    fn obey(&mut self, order: Order) {
+        // Whoever asked may have gone by now.
+        match order {
+            Order::Settle(number, outcome) => {
+                if !matches!(outcome, Outcome::Private) {
+                    self.get_through(number);
+                }
+                self.settle(number, outcome);
+            }
+            Order::BringBack => self.bring_back(),
+            Order::Last(answer) => {
+                let _ = answer.send(self.last());
+            }
+            Order::Copy(clean, checked, answer) => {
+                let _ = answer.send(self.copy(&clean, checked));
             }
         }
     }
@@ -193,75 +292,171 @@ impl Swapper {
         let picture = Open::by(self.window).picture();
         if let Some(copied) = &self.copied {
             // Some programs copy the same thing twice in a row.
-            if !copied.gone && picture.as_ref() == Some(&*copied.original) {
+            let unchecked = !copied.gone && copied.found.is_none();
+            if unchecked && picture.as_ref() == Some(&*copied.original) {
                 return;
             }
         }
         self.forget();
         let Some(picture) = picture else { return };
+        if self.through == self.count {
+            self.start_clock();
+        }
         self.count += 1;
         let original = Arc::new(picture);
         self.copied = Some(Copied {
             number: self.count,
             original: Arc::clone(&original),
             gone: false,
+            found: None,
+            choice: None,
         });
         if self.to_check.send((self.count, original)).is_err() {
             self.settle(self.count, Outcome::Unsure("nothing checks it".into()));
         }
     }
 
+    /// From now on, a check may take as long as the limit says.
+    fn start_clock(&self) {
+        let limit = self.limit.as_millis() as u32;
+        unsafe { SetTimer(Some(self.window), TOO_LONG, limit, None) };
+    }
+
+    /// The check of a picture is over. If others were copied meanwhile, the
+    /// next one begins.
+    fn get_through(&mut self, number: u64) {
+        self.through = self.through.max(number);
+        if self.through < self.count {
+            self.start_clock();
+        } else {
+            let _ = unsafe { KillTimer(Some(self.window), TOO_LONG) };
+        }
+    }
+
+    /// A check takes too long, whatever was copied since. A thread can't be
+    /// stopped from outside, so that one is left alone, and another checks
+    /// from now on.
+    fn give_up(&mut self) {
+        if self.through < self.count {
+            self.to_check = (self.new_checks)();
+            self.get_through(self.count);
+            self.settle(self.count, Outcome::Unsure("it took too long".into()));
+        }
+    }
+
     /// Does what the check of a picture calls for.
     fn settle(&mut self, number: u64, outcome: Outcome) {
-        // The answer may be about one that was copied before.
-        let Some(copied) = self.copied.take_if(|copied| copied.number == number) else {
+        // The answer may be about one that was copied before, or come after
+        // the check was given up.
+        let waits = |copied: &mut Copied| copied.number == number && copied.found.is_none();
+        let Some(mut copied) = self.copied.take_if(waits) else {
             return;
         };
         let open = Open::by(self.window);
         if self.is_late(&open) {
             return;
         }
-        let news = match outcome {
-            Outcome::Private => None,
+        let (news, found) = match outcome {
+            Outcome::Private => (None, None),
             Outcome::Fine => {
                 if copied.gone {
                     let _ = open.put(&copied.original);
                 }
+                drop(open);
+                (self.tell)(number, News::Fine);
                 return;
             }
-            Outcome::Clean(picture, hidden) => Some(match open.put(&picture) {
-                Ok(()) => News::Hidden(hidden),
-                Err(error) => News::TakenOff(error.message()),
-            }),
-            Outcome::Unsure(why) => Some(News::TakenOff(why)),
+            Outcome::Clean(picture, found) => {
+                let news = match open.put(&picture) {
+                    Ok(()) => News::Hidden(found.len()),
+                    Err(error) => News::TakenOff(error.message()),
+                };
+                (Some(news), Some(Ok(found.into())))
+            }
+            Outcome::Unsure(why) => (Some(News::TakenOff(why.clone())), Some(Err(why))),
         };
         if !matches!(news, Some(News::Hidden(_))) {
             let _ = open.clear();
         }
         drop(open);
-        self.copied = Some(Copied {
-            gone: true,
-            ..copied
-        });
+        copied.gone = true;
+        copied.found = found;
+        self.copied = Some(copied);
         if let Some(news) = news {
-            (self.tell)(news);
+            (self.tell)(number, news);
         }
     }
 
-    /// Puts the original back.
+    /// Puts the original back, once it's checked.
     fn bring_back(&mut self) {
-        let Some(copied) = self.copied.as_ref().filter(|copied| copied.gone) else {
+        let was_taken = |copied: &Copied| copied.gone && copied.found.is_some();
+        if !self.copied.as_ref().is_some_and(was_taken) {
             return;
-        };
-        let open = Open::by(self.window);
-        if !self.is_late(&open) && open.put(&copied.original).is_ok() {
-            self.forget();
         }
+        let open = Open::by(self.window);
+        if self.is_late(&open) {
+            return;
+        }
+        if let Some(copied) = &mut self.copied
+            && open.put(&copied.original).is_ok()
+        {
+            copied.gone = false;
+            drop(open);
+            (self.tell)(copied.number, News::Over);
+        }
+    }
+
+    fn last(&mut self) -> Last {
+        if self.is_late(&Open::by(self.window)) {
+            self.look();
+        }
+        if let Some(copied) = &self.copied {
+            let Some(found) = copied.found.clone() else {
+                return Last::Unchecked;
+            };
+            return Last::Checked(Checked {
+                number: copied.number,
+                original: Arc::clone(&copied.original),
+                found,
+                choice: copied.choice.clone(),
+            });
+        }
+        // One with nothing private in it isn't kept, as it's still there.
+        match Open::by(self.window).picture() {
+            Some(picture) => Last::Checked(Checked {
+                number: self.count,
+                original: Arc::new(picture),
+                found: Ok([].into()),
+                choice: None,
+            }),
+            None => Last::Other,
+        }
+    }
+
+    /// Puts there what the user's choice made of a picture.
+    fn copy(&mut self, clean: &Picture, checked: Checked) -> Result<()> {
+        Open::by(self.window).put(clean)?;
+        let hidden = checked.choice.as_ref().map_or(0, Choice::hides);
+        self.copied = Some(Copied {
+            number: checked.number,
+            original: checked.original,
+            gone: hidden > 0,
+            found: Some(checked.found),
+            choice: checked.choice,
+        });
+        let news = match hidden {
+            0 => News::Over,
+            _ => News::Hidden(hidden),
+        };
+        (self.tell)(checked.number, news);
+        Ok(())
     }
 
     fn forget(&mut self) {
-        if self.copied.take().is_some_and(|copied| copied.gone) {
-            (self.tell)(News::Over);
+        if let Some(copied) = self.copied.take()
+            && copied.gone
+        {
+            (self.tell)(copied.number, News::Over);
         }
     }
 
@@ -280,7 +475,7 @@ impl Swapper {
 fn check_all<C>(
     pictures: &Receiver<(u64, Arc<Picture>)>,
     checker: impl Fn() -> C,
-    done: impl Fn((u64, Outcome)),
+    done: impl Fn(u64, Outcome),
 ) where
     C: FnMut(&Picture, &dyn Fn()) -> Outcome,
 {
@@ -303,7 +498,7 @@ fn check_all<C>(
         // If more were copied meanwhile, only the last is still there.
         let (number, picture) = pictures.try_iter().last().unwrap_or(next);
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-            let private = || done((number, Outcome::Private));
+            let private = || done(number, Outcome::Private);
             check.get_or_insert_with(&checker)(&picture, &private)
         }));
         let outcome = outcome.unwrap_or_else(|_| Outcome::Unsure("the check broke off".into()));
@@ -311,7 +506,7 @@ fn check_all<C>(
             // What's wrong with it may stay wrong.
             check = None;
         }
-        done((number, outcome));
+        done(number, outcome);
     }
 }
 
@@ -331,6 +526,7 @@ mod tests {
     use super::*;
     use crate::apart::apart;
     use crate::clipboard::office_shapes;
+    use crate::marks::Area;
 
     const CF_BITMAP: u32 = 2;
     const CF_UNICODETEXT: u32 = 13;
@@ -353,7 +549,7 @@ mod tests {
     struct Test {
         window: HWND,
         watch: Watch,
-        news: Receiver<News>,
+        news: Receiver<(u64, News)>,
         /// How many checks have begun.
         checks: Arc<AtomicUsize>,
         go: Sender<()>,
@@ -366,6 +562,10 @@ mod tests {
 
         /// One that finds this on the clipboard when it starts.
         fn with(there: &Picture) -> Self {
+            Self::start(there, LIMIT)
+        }
+
+        fn start(there: &Picture, limit: Duration) -> Self {
             // Any window will do for the other program.
             let window = hidden_window().expect("a window");
             Open::by(window).put(there).expect("a copy");
@@ -388,12 +588,12 @@ mod tests {
                         FINE | FALSE_ALARM => Outcome::Fine,
                         UNSURE => Outcome::Unsure("no idea".into()),
                         BREAKS => panic!("this is meant to happen"),
-                        _ => Outcome::Clean(picture_of(first + 1), 3),
+                        _ => Outcome::Clean(picture_of(first + 1), vec![found(); 3]),
                     }
                 }
             };
-            let tell = move |news| tell.send(news).expect("somebody listens");
-            let watch = Watch::start(checker, tell).expect("a watch");
+            let tell = move |number, news| tell.send((number, news)).expect("somebody listens");
+            let watch = Watch::start(limit, checker, tell).expect("a watch");
             Self {
                 window,
                 watch,
@@ -431,7 +631,15 @@ mod tests {
         }
 
         fn next_news(&self) -> News {
-            self.wait(|| self.news.try_recv().ok())
+            self.wait(|| self.news.try_recv().ok()).1
+        }
+
+        fn last(&self) -> Checked {
+            match self.watch.last() {
+                Last::Checked(checked) => checked,
+                Last::Unchecked => panic!("not checked yet"),
+                Last::Other => panic!("no picture"),
+            }
         }
 
         /// Gives the watch the time to look at a copy, or to do something it
@@ -458,6 +666,19 @@ mod tests {
 
     fn text() -> Picture {
         Picture::raw(vec![(CF_UNICODETEXT, b"h\0i\0\0\0".to_vec())])
+    }
+
+    fn found() -> Found {
+        let boxes = vec![Area {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        }];
+        Found {
+            name: "Password".into(),
+            boxes,
+        }
     }
 
     fn picture_of(color: u8) -> Picture {
@@ -492,6 +713,7 @@ mod tests {
             let test = Test::new();
             test.copy(&picture_of(FINE));
             let copy = unsafe { GetClipboardSequenceNumber() };
+            assert_eq!(test.next_news(), News::Fine);
             test.ends_with(1);
             assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
 
@@ -523,6 +745,7 @@ mod tests {
             assert_eq!(test.next_news(), News::Over);
             test.wait(is_empty);
             test.go.send(()).expect("go");
+            assert_eq!(test.next_news(), News::Fine);
             test.ends_with(2);
             assert!(test.on_clipboard() == Some(picture_of(FALSE_ALARM)));
 
@@ -609,6 +832,63 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_never_ends_is_given_up() {
+        apart(|| {
+            let limit = Duration::from_millis(300);
+            let test = Test::start(&Picture::raw(Vec::new()), limit);
+            let took_too_long = News::TakenOff("it took too long".into());
+            test.copy(&picture_of(SLOW));
+            assert_eq!(test.next_news(), took_too_long);
+            assert_eq!(unsafe { CountClipboardFormats() }, 0);
+
+            // Others are still checked, and it's too late for the first.
+            test.copy(&picture_of(PRIVATE));
+            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), News::Hidden(3));
+            test.go.send(()).expect("go");
+            test.ends_with(2);
+            assert!(test.on_clipboard() == Some(picture_of(PRIVATE + 1)));
+
+            // The same if the user brought it back in the meantime
+            test.copy(&picture_of(SLOW));
+            assert_eq!(test.next_news(), News::Over);
+            assert_eq!(test.next_news(), took_too_long);
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Over);
+            test.go.send(()).expect("go");
+            test.ends_with(3);
+            assert!(test.on_clipboard() == Some(picture_of(SLOW)));
+        });
+    }
+
+    #[test]
+    fn copying_more_does_not_put_off_the_end_of_a_check() {
+        apart(|| {
+            let limit = Duration::from_millis(300);
+            let test = Test::start(&Picture::raw(Vec::new()), limit);
+            // Something else is there by the time it's given up.
+            test.copy(&picture_of(SLOW));
+            test.begins(1);
+            test.copy_text();
+            test.pause();
+            test.pause();
+            test.copy(&picture_of(PRIVATE));
+            assert_eq!(test.next_news(), News::Hidden(3));
+
+            // One picture after the other, and none has the time it needs
+            test.copy(&picture_of(SLOW));
+            assert_eq!(test.next_news(), News::Over);
+            let mut colors = 100..;
+            let (_, news) = test.wait(|| {
+                test.copy(&picture_of(colors.next()?));
+                thread::sleep(limit / 4);
+                test.news.try_recv().ok()
+            });
+            assert_eq!(news, News::TakenOff("it took too long".into()));
+        });
+    }
+
+    #[test]
     fn the_original_can_be_brought_back_until_the_next_copy() {
         apart(|| {
             let test = Test::new();
@@ -627,6 +907,90 @@ mod tests {
             test.watch.bring_back();
             test.ends_with(2);
             assert!(test.on_clipboard().is_none());
+        });
+    }
+
+    #[test]
+    fn the_last_picture_and_what_was_found_in_it_are_known() {
+        apart(|| {
+            let test = Test::new();
+            assert!(matches!(test.watch.last(), Last::Other));
+
+            test.copy(&picture_of(SLOW));
+            assert!(matches!(test.watch.last(), Last::Unchecked));
+            test.go.send(()).expect("go");
+            assert_eq!(test.next_news(), News::Hidden(3));
+            let is_known = || {
+                let last = test.last();
+                assert_eq!(last.number, 1);
+                assert!(*last.original == picture_of(SLOW));
+                assert_eq!(last.found.expect("a check").to_vec(), vec![found(); 3]);
+            };
+            is_known();
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Over);
+            is_known();
+
+            // One that's fine is still on the clipboard.
+            test.copy(&picture_of(FINE));
+            assert_eq!(test.next_news(), News::Fine);
+            let last = test.last();
+            assert_eq!(last.number, 2);
+            assert!(*last.original == picture_of(FINE));
+            assert_eq!(last.found.expect("a check").to_vec(), vec![]);
+
+            test.copy(&picture_of(UNSURE));
+            assert_eq!(test.next_news(), News::TakenOff("no idea".into()));
+            assert_eq!(test.last().found.expect_err("no idea"), "no idea");
+
+            test.copy_text();
+            assert_eq!(test.next_news(), News::Over);
+            assert!(matches!(test.watch.last(), Last::Other));
+        });
+    }
+
+    #[test]
+    fn what_the_user_chose_goes_to_the_clipboard() {
+        apart(|| {
+            let test = Test::new();
+            test.copy(&picture_of(PRIVATE));
+            assert_eq!(test.next_news(), News::Hidden(3));
+            let choice = |hidden: &[usize], own: usize| Checked {
+                choice: Some(Choice {
+                    found: hidden.to_vec(),
+                    own: vec![found().boxes[0]; own],
+                }),
+                ..test.last()
+            };
+            let chosen = choice(&[0, 2], 2);
+            test.watch
+                .copy(picture_of(90), chosen.clone())
+                .expect("a copy");
+            assert_eq!(test.next_news(), News::Hidden(4));
+            assert!(test.on_clipboard() == Some(picture_of(90)));
+            assert_eq!(test.last().choice, chosen.choice);
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Over);
+            assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
+
+            // Whoever hides nothing has the original.
+            test.watch
+                .copy(picture_of(91), choice(&[], 0))
+                .expect("a copy");
+            assert_eq!(test.next_news(), News::Over);
+            test.watch.bring_back();
+            test.ends_with(1);
+            assert!(test.on_clipboard() == Some(picture_of(91)));
+
+            // It works for a picture that was copied before the last, too.
+            let before = choice(&[1], 0);
+            test.copy(&picture_of(SLOW));
+            test.begins(2);
+            test.watch.copy(picture_of(92), before).expect("a copy");
+            assert_eq!(test.next_news(), News::Hidden(1));
+            test.go.send(()).expect("go");
+            test.ends_with(2);
+            assert!(test.on_clipboard() == Some(picture_of(92)));
         });
     }
 

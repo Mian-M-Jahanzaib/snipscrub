@@ -38,25 +38,33 @@ pub fn flatten(image: &RgbaImage) -> RgbaImage {
 /// boxes painted, in whole pixels.
 pub fn paint(image: &mut RgbaImage, boxes: &[Rect]) -> Vec<Rect> {
     let (width, height) = image.dimensions();
-    let mut painted = Vec::new();
-    for rect in boxes {
-        let room = rect.height * PADDING + PADDING_PX;
-        let (x0, y0, x1, y1) = rect.expand(room).pixel_bounds(width, height);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                image.put_pixel(x, y, COLOR);
-            }
-        }
-        if x1 > x0 && y1 > y0 {
-            painted.push(Rect {
-                x: x0 as f32,
-                y: y0 as f32,
-                width: (x1 - x0) as f32,
-                height: (y1 - y0) as f32,
-            });
+    let with_room = |rect| with_room(rect, width, height);
+    let painted: Vec<Rect> = boxes.iter().filter_map(with_room).collect();
+    painted.iter().for_each(|rect| fill(image, rect));
+    painted
+}
+
+/// What `paint` covers for `rect` in an image of this size, in whole pixels:
+/// nothing if it's outside.
+pub fn with_room(rect: &Rect, width: u32, height: u32) -> Option<Rect> {
+    let room = rect.height * PADDING + PADDING_PX;
+    let (x0, y0, x1, y1) = rect.expand(room).pixel_bounds(width, height);
+    (x1 > x0 && y1 > y0).then(|| Rect {
+        x: x0 as f32,
+        y: y0 as f32,
+        width: (x1 - x0) as f32,
+        height: (y1 - y0) as f32,
+    })
+}
+
+/// Paints over `rect` and not a pixel more, unless it cuts one in two.
+pub fn fill(image: &mut RgbaImage, rect: &Rect) {
+    let (x0, y0, x1, y1) = rect.pixel_bounds(image.width(), image.height());
+    for y in y0..y1 {
+        for x in x0..x1 {
+            image.put_pixel(x, y, COLOR);
         }
     }
-    painted
 }
 
 /// A new PNG file of `image`: its colors and nothing else. No text, time or

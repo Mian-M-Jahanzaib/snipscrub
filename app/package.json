@@ -7,11 +7,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test": "node --test",
     "tauri": "tauri",
     "check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-app.ps1",
     "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
+    "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

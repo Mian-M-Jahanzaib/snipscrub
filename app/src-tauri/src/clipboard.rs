@@ -154,7 +154,8 @@ impl Open {
         Ok(())
     }
 
-    /// Takes everything off it.
+    /// Takes everything off it. That waits for the program which put it there,
+    /// but no longer than five seconds, and nobody can paste meanwhile.
     pub fn clear(&self) -> Result<()> {
         unsafe { EmptyClipboard() }
     }

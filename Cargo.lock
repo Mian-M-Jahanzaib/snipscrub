@@ -2764,6 +2764,7 @@ name = "snipscrub-app"
 version = "0.0.1"
 dependencies = [
  "image",
+ "serde",
  "snipscrub-core",
  "tauri",
  "tauri-build",
