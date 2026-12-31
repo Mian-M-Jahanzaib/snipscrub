@@ -20,6 +20,7 @@ mod generate;
 mod ocr;
 mod pages;
 mod saved;
+mod text;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,6 +98,15 @@ enum Command {
         /// Folder with a *.jsonl label file and an images/ folder
         #[arg(long)]
         data: PathBuf,
+    },
+    /// List what the rules mark in text files, to find false alarms in public code and docs
+    Text {
+        /// Files, or folders to read all the way down
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Where to write the list
+        #[arg(long, default_value = "eval/output")]
+        out: PathBuf,
     },
     /// Make labeled test screenshots: made-up secrets on pages styled like everyday Windows apps
     Generate {
@@ -198,6 +208,7 @@ fn main() -> Result<()> {
             only,
         } => run_clean(&data, &out, save, only.as_deref()),
         Command::Areas { data } => areas::run(&data),
+        Command::Text { paths, out } => text::run(&paths, &out),
         Command::Generate {
             out,
             count,

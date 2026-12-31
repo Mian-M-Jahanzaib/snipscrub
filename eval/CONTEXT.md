@@ -21,6 +21,10 @@ Do NOT load: the images themselves into the repo, or reports and drawings into c
 
 5. Run `cargo run --release -p snipscrub-eval -- clean --data <folder>`. It cleans every image as `snipscrub clean` does, and looks at the pixels of the result: how much of each labeled value's ink still shows. That takes a few minutes for 200 images; `--only <part of an id>` cleans just some, such as `--only mail`. `--save` keeps the cleaned images, to look at.
 
+6. Run `cargo run --release -p snipscrub-eval -- text <files or folders>` to see what the rules mark in text that holds nothing sensitive, such as the source code of libraries: what they find there is mostly a false alarm. It lays the text out as a code font on screens of 40 lines, so no OCR is needed, and writes every mark with its file and line. Two million lines take less than a minute. Do NOT run it on personal files: the report quotes them.
+
+A set tells what the rules miss only until they're fixed for it. To know how they do on screenshots they weren't made for, generate another set with a `--seed` that wasn't used yet ([0017](../docs/decisions/0017-test-rules-on-what-they-werent-made-for.md)).
+
 To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `cargo run --release -p snipscrub-eval -- areas --data <folder>` first. It needs no OCR and takes seconds: it tells which labeled values the second pass would still notice if the OCR had skipped them.
 
 | File | What it does |
@@ -31,6 +35,7 @@ To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `
 | `src/saved.rs` | the readings `ocr` saves and `detect` loads |
 | `src/detect.rs` | runs the detect step on saved readings and writes the report |
 | `src/clean.rs` | `clean`: runs the whole pipeline and writes the report |
+| `src/text.rs` | `text`: runs the rules on text files and lists what they mark |
 | `src/generate.rs` | `generate`: renders the pages with Edge and writes the labels |
 | `src/pages/` | the page templates: `code.rs` (editor, terminal, Notepad), `office.rs` (mail, chat, browser, spreadsheet, settings) |
 | `src/fake.rs` | fake values that look real: reserved example domains, documentation IP ranges, test card numbers, key formats with random bodies |
@@ -43,6 +48,7 @@ To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `
 - `output/readings-<data folder>-scale-<N>.jsonl`: what `ocr` read, one line per image.
 - `output/detect-<data folder>-scale-<N>.md`: per-label coverage, marks per rule and where they lie, timing, and lists of the values not covered (with what was read there, and whether the area was flagged for review), marks on look-alikes, marks where nothing is labeled, and marks reaching past labeled text.
 - `output/clean-<data folder>-scale-1.md`: per label, how many values are hidden, half hidden or still show, how many look-alikes were hidden for nothing, timing, images it gave up on, and a list of the values that show. With `--save`, the cleaned images in `output/clean/`.
+- `output/text-marks.tsv`: what `text` marked, one per line: the rule, the text, the file, the line's number and the line.
 - From `generate`: `images/`, `pages/` (the HTML behind each image), `labels.jsonl` and a `README.txt` saying how the set was made. A labeled value cut off by an edge is labeled `"cut": true`, with the box of the part shown.
 - `output/draw/<image>.png` with `--draw`: word boxes and areas drawn on a copy of each test image (colors listed in the report).
 
