@@ -42,6 +42,9 @@ const WORD_MARGIN: f32 = 0.25;
 /// Pieces of a line are joined over gaps of up to this share of its height:
 /// a space, in large text that `BRIDGE` is too short for.
 const JOIN: f32 = 1.1;
+/// Two pieces with a gap of up to this share of an area's height between them
+/// can be words of one line. Icons in a row are further apart.
+const SPACE: f32 = 0.4;
 /// How far ascenders and descenders may reach past the bodies of a line's
 /// letters, as a share of the bodies' height.
 const TAILS: f32 = 0.6;
@@ -196,6 +199,24 @@ impl InkMap {
             .collect()
     }
 
+    /// How wide the widest piece of `area` is that has no gap in it but
+    /// spaces: all of a line of text, but only an icon or two of a row of them.
+    /// Ink that has been erased since counts too.
+    pub fn widest_piece(&self, area: &Rect) -> f32 {
+        let (x0, y0, x1, y1) = self.bounds(area);
+        let luma = |x: usize, y: usize| self.luma[y * self.width + x];
+        let has_ink = |&x: &usize| {
+            (y0..y1).any(|y| {
+                let here = luma(x, y);
+                (x + 1 < x1 && here.abs_diff(luma(x + 1, y)) >= EDGE)
+                    || (y + 1 < y1 && here.abs_diff(luma(x, y + 1)) >= EDGE)
+            })
+        };
+        let pieces = join_near((x0..x1).filter(has_ink), (SPACE * area.height) as usize);
+        let widths = pieces.iter().map(|piece| piece.end - piece.start);
+        widths.max().unwrap_or(0) as f32
+    }
+
     /// Groups of touching runs of ink, from the top down.
     fn blobs(&self) -> Vec<Blob> {
         let mut blobs: Vec<Blob> = Vec::new();
@@ -238,18 +259,9 @@ impl InkMap {
 
     /// The runs of body ink in row `y`, with short gaps bridged.
     fn runs(&self, y: usize) -> Vec<Run> {
-        let mut runs: Vec<Run> = Vec::new();
         let row = &self.ink[y * self.width..(y + 1) * self.width];
-        for (x, _) in row.iter().enumerate().filter(|(_, bits)| *bits & BODY != 0) {
-            match runs.last_mut() {
-                Some(run) if x - run.end <= BRIDGE => run.end = x + 1,
-                _ => runs.push(Run {
-                    start: x,
-                    end: x + 1,
-                }),
-            }
-        }
-        runs
+        let body = row.iter().enumerate().filter(|(_, bits)| *bits & BODY != 0);
+        join_near(body.map(|(x, _)| x), BRIDGE)
     }
 
     /// Whether a blob is as tall and full as letters are, crosses enough sides
@@ -427,6 +439,22 @@ fn mark_bodies(ink: &mut [u8], width: usize) {
 struct Run {
     start: usize,
     end: usize,
+}
+
+/// Runs of the `columns` that have ink, from left to right, with gaps of up to
+/// `bridge` columns bridged.
+fn join_near(columns: impl Iterator<Item = usize>, bridge: usize) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for x in columns {
+        match runs.last_mut() {
+            Some(run) if x - run.end <= bridge => run.end = x + 1,
+            _ => runs.push(Run {
+                start: x,
+                end: x + 1,
+            }),
+        }
+    }
+    runs
 }
 
 /// A group of runs that touch each other from row to row.
@@ -690,6 +718,42 @@ mod tests {
             }
         }
         assert!(areas(&image, &[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_line_of_text_has_a_wide_piece() {
+        // Icons by the clock are close enough to pass for one line: these are
+        // 16 px wide and tall, 8 px apart.
+        let mut image = blank(300, 40);
+        for icon in 0..5 {
+            for i in 0..6 {
+                let x = 20 + icon * 24 + i * 3;
+                fill(&mut image, x, 12, x + 1, 28);
+            }
+        }
+        let found = areas(&image, &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].width > 100.0, "{:?}", found[0]);
+        let widest = InkMap::new(&image).widest_piece(&found[0]);
+        assert!((15.0..20.0).contains(&widest), "{widest}");
+
+        // Two words
+        let mut image = blank(300, 40);
+        draw_word(&mut image, 20, 14);
+        draw_word(&mut image, 101, 14);
+        let found = areas(&image, &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let mut ink = InkMap::new(&image);
+        ink.erase_words(&found);
+        let widest = ink.widest_piece(&found[0]);
+        assert!((widest - found[0].width).abs() <= 1.0, "{widest}");
+
+        let nothing = Rect {
+            y: 0.0,
+            height: 5.0,
+            ..found[0]
+        };
+        assert_eq!(ink.widest_piece(&nothing), 0.0);
     }
 
     #[test]

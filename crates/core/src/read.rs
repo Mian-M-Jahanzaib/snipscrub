@@ -33,6 +33,13 @@ const SAME_WORD_OVERLAP: f32 = 0.5;
 /// under about five characters: too short for an email, phone number or key,
 /// so it isn't flagged. Avatar initials and "..." are this short.
 const MIN_FLAG_ASPECT: f32 = 2.5;
+/// It isn't either if the line model makes out fewer letters and digits in it
+/// than this: icons, arrows and grass in a photo have edges like letters do.
+const MIN_FLAG_LETTERS: usize = 4;
+/// ...unless it has a piece with no wide gap in it that's at least this many
+/// times as wide as the area is tall. Two lines of a chat and the picture
+/// beside them can be one area, and the model may see only the initials.
+const LONG_PIECE: f32 = 5.0;
 /// The line model's reading of a skipped area is used when the model is at
 /// least this sure of it; otherwise Windows OCR tries the area again.
 pub(crate) const AREA_CONFIDENCE: f32 = 0.6;
@@ -234,8 +241,19 @@ impl Reader {
 
         lines.extend(found);
         lines.extend(found_late);
-        let mut unreadable = with_missing(ink.text_areas(), still_unread);
-        unreadable.retain(|a| a.width >= MIN_FLAG_ASPECT * a.height);
+        let mut unreadable = Vec::new();
+        for area in with_missing(ink.text_areas(), still_unread) {
+            let letters = match &self.model {
+                Some(model) => model
+                    .read_area(image, &area, strips)?
+                    .map_or(0, |line| letters(&line.text())),
+                // Nobody knows, so it counts.
+                None => MIN_FLAG_LETTERS,
+            };
+            if may_be_private(&area, letters, ink.widest_piece(&area)) {
+                unreadable.push(area);
+            }
+        }
         Ok(Reading {
             lines,
             reread,
@@ -616,6 +634,19 @@ fn ends_like_a_host(run: &[char]) -> bool {
     })
 }
 
+/// Whether an area nobody could read may hold something private: it's wide
+/// enough, and has enough `letters`, as far as the line model can tell, or is
+/// as wide as a line, going by its `widest` piece.
+fn may_be_private(area: &Rect, letters: usize, widest: f32) -> bool {
+    area.width >= MIN_FLAG_ASPECT * area.height
+        && (letters >= MIN_FLAG_LETTERS || widest >= LONG_PIECE * area.height)
+}
+
+/// How many letters and digits there are in `text`.
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
 /// Characters in `text` that aren't spaces.
 fn visible_chars(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
@@ -772,6 +803,18 @@ mod tests {
         // An avatar on its own, and a small, wide-set word.
         assert!(fills("SV", &rect(10.0, 10.0, 55.0, 18.0)));
         assert!(fills("main", &rect(10.0, 10.0, 39.0, 7.0)));
+    }
+
+    #[test]
+    fn icons_hold_nothing_private_but_a_line_may() {
+        // The icons by the clock, as wide as a word, and an arrow.
+        assert!(!may_be_private(&rect(829.0, 735.0, 73.0, 17.0), 0, 18.0));
+        assert!(!may_be_private(&rect(58.0, 87.0, 16.0, 6.0), 1, 16.0));
+        // A key at the edge of the screen, cut off halfway up.
+        assert!(may_be_private(&rect(15.0, 922.0, 60.0, 8.0), 6, 20.0));
+        assert!(!may_be_private(&rect(15.0, 922.0, 16.0, 8.0), 6, 16.0));
+        // A chat message with a card number, tied to the picture beside it.
+        assert!(may_be_private(&rect(367.0, 705.0, 356.0, 20.0), 0, 346.0));
     }
 
     #[test]

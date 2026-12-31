@@ -72,8 +72,11 @@ status: in progress
 - [x] Settings: "Ask me first" mode, the personal word list ([0023](decisions/0023-settings-are-a-file-on-this-pc.md))
 - [x] Warning about original copies ([0006](decisions/0006-warn-about-original-copies.md), [0024](decisions/0024-the-window-says-where-else-the-original-is.md))
 - [x] Experiment: delayed clipboard rendering, so a fast paste waits for the redacted image. It works, so the app does that ([0025](decisions/0025-a-quick-paste-waits-for-the-clean-picture.md))
+- [x] Screenshots of the whole desktop: icons aren't painted over as text nobody could read ([0030](decisions/0030-icons-arent-taken-for-text.md))
 
 Check: a screenshot taken with Win+Shift+S and pasted within one second arrives redacted.
+
+Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys): screenshots taken with PrtScn, Alt+PrtScn and Win+PrtScn arrive redacted if they're pasted 0.4 seconds later or after that. Pasted after 0.15 seconds, one of three was still the original. Win+Shift+S needs somebody who draws the box, so it's still to be tried.
 
 ## M4 - v0.1 release (weeks 11-12)
 
