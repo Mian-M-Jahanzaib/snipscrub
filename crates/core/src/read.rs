@@ -688,7 +688,7 @@ fn fit_scale(width: u32, height: u32, scale: f32, max_dimension: u32) -> f32 {
 /// Copies RGBA pixels into the BGRA bitmap the OCR engine expects.
 fn to_software_bitmap(image: &RgbaImage) -> Result<SoftwareBitmap, ReadError> {
     let mut bgra = image.as_raw().clone();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = CryptographicBuffer::CreateFromByteArray(&bgra)?;

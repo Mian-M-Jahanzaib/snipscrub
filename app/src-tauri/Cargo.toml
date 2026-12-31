@@ -3,8 +3,7 @@ name = "snipscrub-app"
 description = "The SnipScrub tray app."
 version.workspace = true
 edition.workspace = true
-# Tauri 2.13 needs Rust 1.92.
-rust-version = "1.92"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
