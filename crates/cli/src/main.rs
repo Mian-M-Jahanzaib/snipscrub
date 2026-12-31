@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use snipscrub_core::detect::WordList;
-use snipscrub_core::speed::FullSpeed;
 
 #[derive(Parser)]
 #[command(
@@ -104,7 +103,8 @@ fn parse_crop(s: &str) -> Result<Crop, String> {
 
 fn main() -> Result<()> {
     let command = Cli::parse().command;
-    let _speed = FullSpeed::ask();
+    #[cfg(windows)]
+    let _speed = snipscrub_core::speed::FullSpeed::ask();
     match command {
         Command::Ocr {
             image,
