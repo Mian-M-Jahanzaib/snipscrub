@@ -2,13 +2,17 @@
 
 use std::io::Cursor;
 use std::slice;
+use std::time::{Duration, Instant};
 
 use image::codecs::bmp::BmpDecoder;
 use image::codecs::png::PngDecoder;
 use image::error::{DecodingError, ImageFormatHint};
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageResult, RgbaImage};
 use snipscrub_core::burn;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{
+    ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM,
+    SetLastError, WPARAM,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -18,6 +22,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, QS_SENDMESSAGE,
+    SMTO_NORMAL, SendMessageTimeoutW, WM_NULL,
 };
 use windows::core::{Error, Result, w};
 
@@ -30,6 +35,11 @@ const FILE_HEADER: usize = 14;
 /// The longest pause, in milliseconds, before trying to open the clipboard
 /// again.
 const LONGEST_PAUSE: u32 = 200;
+/// How long, in milliseconds, a program that copied something has to answer.
+const ANSWER: u32 = 50;
+/// How long to wait for a program that doesn't answer and hasn't handed over
+/// yet what it copied.
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 /// The number of the format that most programs copy a PNG file as.
 fn png() -> u32 {
@@ -124,16 +134,42 @@ impl Picture {
     pub fn into_raw(self) -> Vec<(u32, Vec<u8>)> {
         self.0
     }
+
+    pub fn parts(&self) -> &[(u32, Vec<u8>)] {
+        &self.0
+    }
 }
 
 /// The clipboard while it's open. No other program can look at it or change
 /// it until this is dropped.
-pub struct Open(());
+pub struct Open {
+    /// Whether the program that copied what's there still has to hand it over
+    /// and doesn't answer. Whoever asks for it now waits for the program, and
+    /// everybody else for them.
+    pub is_stuck: bool,
+}
 
 impl Open {
     /// Opens it for `window`, a window of this thread that owns what's put
-    /// there. Waits while another program has it open.
+    /// there. Waits while another program has it open, or is about to.
+    ///
+    /// Most programs copy in two steps: they say what there is, and hand it
+    /// over right after that. If somebody asks for it in between, both wait for
+    /// each other until the program gives up and tells the user that it
+    /// couldn't copy. It answers once it's through with both.
     pub fn by(window: HWND) -> Self {
+        let start = Instant::now();
+        loop {
+            let answers = owner_answers(window);
+            let mut open = Self::as_it_is(window);
+            open.is_stuck = !answers && open.is_only_announced();
+            if !open.is_stuck || start.elapsed() > LONGEST_WAIT {
+                return open;
+            }
+        }
+    }
+
+    fn as_it_is(window: HWND) -> Self {
         let mut pause = 1;
         while unsafe { OpenClipboard(Some(window)) }.is_err() {
             // The program that has it open may be waiting for the window that
@@ -150,15 +186,24 @@ impl Open {
             }
             pause = (pause * 2).min(LONGEST_PAUSE);
         }
-        Self(())
+        Self { is_stuck: false }
+    }
+
+    /// Whether the program that copied what's there still has to hand it over.
+    /// Until then, Windows keeps the number of the program's window in this
+    /// format, and 0 after that.
+    fn is_only_announced(&self) -> bool {
+        let format = unsafe { RegisterClipboardFormatW(w!("DataObject")) };
+        read(format).is_some_and(|window| window.iter().any(|byte| *byte != 0))
     }
 
     /// The picture on it, unless it only stands in for something else. Cells
     /// of a spreadsheet, for example, are copied as text and as a picture of
     /// them, and nobody who pastes them into another sheet wants the picture.
+    /// It isn't asked for either as long as that's stuck.
     pub fn picture(&self) -> Option<Picture> {
         let has = |format: &u32| unsafe { IsClipboardFormatAvailable(*format) }.is_ok();
-        if has(&CF_UNICODETEXT) || has(&office_shapes()) {
+        if self.is_stuck || has(&CF_UNICODETEXT) || has(&office_shapes()) {
             return None;
         }
         // Windows makes a bitmap in this format out of all other kinds.
@@ -206,6 +251,23 @@ impl Drop for Open {
     }
 }
 
+/// Whether the program that copied what's there now answers. This doesn't
+/// need the clipboard, so the program can use it meanwhile.
+fn owner_answers(window: HWND) -> bool {
+    let Ok(owner) = (unsafe { GetClipboardOwner() }) else {
+        return true;
+    };
+    if owner == window {
+        return true;
+    }
+    let (wide, long) = (WPARAM(0), LPARAM(0));
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let answer = SendMessageTimeoutW(owner, WM_NULL, wide, long, SMTO_NORMAL, ANSWER, None);
+        answer.0 != 0 || GetLastError() != ERROR_TIMEOUT
+    }
+}
+
 /// A copy of what's on the open clipboard in `format`.
 fn read(format: u32) -> Option<Vec<u8>> {
     unsafe {
@@ -233,7 +295,7 @@ fn set(format: u32, data: &[u8]) -> Result<()> {
 }
 
 /// A copy of `data` in the kind of memory the clipboard takes.
-fn memory(data: &[u8]) -> Result<HGLOBAL> {
+pub fn memory(data: &[u8]) -> Result<HGLOBAL> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
         let start = GlobalLock(memory).cast::<u8>();

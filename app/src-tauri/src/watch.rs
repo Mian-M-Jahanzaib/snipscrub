@@ -58,6 +58,11 @@ const ORDERS: u32 = WM_APP;
 /// The timer that goes off when a check takes too long.
 const TOO_LONG: usize = 1;
 
+/// The timer for another look at what couldn't be read the first time, and how
+/// many milliseconds later that is.
+const LOOK_AGAIN: usize = 2;
+const LATER: u32 = 1000;
+
 /// What a check says about a picture.
 pub enum Outcome {
     /// There's something private in it, says a first look. More is to come,
@@ -304,6 +309,8 @@ struct Copied {
     original: Arc<Picture>,
     place: Place,
     was_copied: bool,
+    /// The one that took its place, unless the user has made that.
+    clean: Option<Arc<Picture>>,
     /// What the check says, once it's through.
     found: Option<Verdict>,
     /// What the user chose to hide, if they did.
@@ -349,6 +356,7 @@ impl Swapper {
             match message.message {
                 WM_CLIPBOARDUPDATE => self.look(),
                 ORDERS => orders.try_iter().for_each(|order| self.obey(order)),
+                WM_TIMER if message.wParam.0 == LOOK_AGAIN => self.look(),
                 WM_TIMER => self.give_up(),
                 _ => {
                     unsafe { DispatchMessageW(&message) };
@@ -382,29 +390,33 @@ impl Swapper {
 
     /// The clipboard changed: takes a picture on it to be checked.
     fn look(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.window), LOOK_AGAIN) };
         if is_from(self.window) {
             return;
         }
-        let picture = Open::by(self.window).picture();
-        if let Some(copied) = &self.copied {
-            // Some programs copy the same thing twice in a row.
-            let unchecked = copied.place == Place::Clipboard && copied.found.is_none();
-            if unchecked && picture.as_ref() == Some(&*copied.original) {
-                return;
-            }
+        let open = Open::by(self.window);
+        if open.is_stuck {
+            unsafe { SetTimer(Some(self.window), LOOK_AGAIN, LATER, None) };
+        }
+        let Some(picture) = open.picture() else {
+            drop(open);
+            self.forget();
+            return;
+        };
+        let now = SystemTime::now();
+        self.time = now;
+        // Most screenshots are saved too, a moment before or after.
+        self.recent
+            .retain(|(time, _)| elsewhere::belong(*time, now));
+        self.recent.extend(picture.size().map(|size| (now, size)));
+        if self.comes_again(open, &picture) {
+            return;
         }
         self.forget();
-        let Some(picture) = picture else { return };
         if self.through == self.count {
             self.start_clock();
         }
         self.count += 1;
-        self.time = SystemTime::now();
-        // Most screenshots are saved too, a moment before or after.
-        let now = self.time;
-        self.recent
-            .retain(|(time, _)| elsewhere::belong(*time, now));
-        self.recent.extend(picture.size().map(|size| (now, size)));
         let original = Arc::new(picture);
         self.copied = Some(Copied {
             number: self.count,
@@ -412,11 +424,34 @@ impl Swapper {
             original: Arc::clone(&original),
             place: Place::Clipboard,
             was_copied: true,
+            clean: None,
             found: None,
             choice: None,
         });
         if self.to_check.send((self.count, original)).is_err() {
             self.settle(self.count, Outcome::Unsure("nothing checks it".into()));
+        }
+    }
+
+    /// Some programs copy the same picture twice. Does what's left to do then,
+    /// unless it has to be checked like a new one.
+    fn comes_again(&mut self, open: Open, picture: &Picture) -> bool {
+        let is_same = |copied: &&Copied| *copied.original == *picture;
+        let Some(copied) = self.copied.as_ref().filter(is_same) else {
+            return false;
+        };
+        match (copied.place, &copied.found, &copied.clean) {
+            // The check goes on, and in the second case, a first look has
+            // found something already.
+            (Place::Clipboard, None, _) => true,
+            (Place::Memory, None, _) => open.clear().is_ok(),
+            (Place::Memory, Some(Ok(found)), Some(clean)) if open.put(clean).is_ok() => {
+                let (number, news) = (copied.number, News::Hidden(found.len()));
+                drop(open);
+                self.say(number, news);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -485,6 +520,7 @@ impl Swapper {
                     Ok(()) => News::Hidden(found.len()),
                     Err(error) => News::TakenOff(error.message()),
                 };
+                copied.clean = Some(picture);
                 (Some(news), Some(Ok(found.into())))
             }
             Outcome::Unsure(why) if stays => (Some(News::Unsure(why.clone())), Some(Err(why))),
@@ -572,6 +608,7 @@ impl Swapper {
             original: checked.original,
             place: news.place(),
             was_copied: checked.was_copied || hidden == 0,
+            clean: None,
             found: Some(checked.found),
             choice: checked.choice,
         });
@@ -601,6 +638,7 @@ impl Swapper {
             original: picture,
             place: news.place(),
             was_copied: false,
+            clean: None,
             found: Some(found),
             choice: None,
         });
@@ -686,6 +724,8 @@ fn check_all<C>(
 
 #[cfg(test)]
 mod tests {
+    use std::mem::ManuallyDrop;
+    use std::ptr;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
@@ -693,15 +733,20 @@ mod tests {
 
     use image::{Rgba, RgbaImage};
     use windows::Win32::Graphics::Gdi::CreateBitmap;
+    use windows::Win32::System::Com::{
+        DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    };
     use windows::Win32::System::DataExchange::{
         CountClipboardFormats, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
         SetClipboardData,
     };
+    use windows::Win32::System::Ole::{OleFlushClipboard, OleInitialize, OleSetClipboard};
+    use windows::Win32::UI::Shell::SHCreateDataObject;
     use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 
     use super::*;
     use crate::apart::apart;
-    use crate::clipboard::{not_for_history, office_shapes};
+    use crate::clipboard::{memory, not_for_history, office_shapes};
     use crate::marks::Area;
 
     const CF_BITMAP: u32 = 2;
@@ -857,6 +902,35 @@ mod tests {
             self.pause();
             assert_eq!(self.checks.load(Ordering::SeqCst), count);
             assert_eq!(self.news.try_recv().ok(), None);
+        }
+    }
+
+    /// Copies like most programs do: says what there is, which others can ask
+    /// for from then on, and puts all of it there a moment later.
+    fn copy_in_two_steps(picture: &Picture, pause: Duration) -> Result<()> {
+        unsafe {
+            OleInitialize(None)?;
+            let data: IDataObject = SHCreateDataObject(None, None, None)?;
+            for (format, part) in picture.parts() {
+                let format = FORMATETC {
+                    cfFormat: *format as u16,
+                    ptd: ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                };
+                let part = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    u: STGMEDIUM_0 {
+                        hGlobal: memory(part)?,
+                    },
+                    pUnkForRelease: ManuallyDrop::new(None),
+                };
+                data.SetData(&format, &part, true)?;
+            }
+            OleSetClipboard(&data)?;
+            thread::sleep(pause);
+            OleFlushClipboard()
         }
     }
 
@@ -1375,6 +1449,25 @@ mod tests {
     }
 
     #[test]
+    fn a_program_can_copy_in_two_steps() {
+        apart(|| {
+            let test = Test::new();
+            // Some wait a moment in between, and one may have a lot to do.
+            for (count, pause) in [0, 0, 10, 10, 300, 2500].into_iter().enumerate() {
+                let pause = Duration::from_millis(pause);
+                let copy = thread::spawn(move || copy_in_two_steps(&picture_of(PRIVATE), pause));
+                test.wait(|| copy.is_finished().then_some(()));
+                copy.join().expect("no panic").expect("both steps");
+                assert_eq!(test.next_news(), News::Hidden(3));
+                assert!(test.on_clipboard() == Some(picture_of(PRIVATE + 1)));
+                test.ends_with(count + 1);
+                test.copy_text();
+                assert_eq!(test.next_news(), News::Over);
+            }
+        });
+    }
+
+    #[test]
     fn the_same_picture_copied_twice_is_checked_once() {
         apart(|| {
             let test = Test::new();
@@ -1383,9 +1476,35 @@ mod tests {
             test.copy(&picture_of(SLOW));
             test.pause();
             test.go.send(()).expect("go");
+            // The second time, it's clear at once what to do.
+            for _ in 0..2 {
+                assert_eq!(test.next_news(), News::Hidden(3));
+                assert!(test.on_clipboard() == Some(picture_of(SLOW + 1)));
+                test.ends_with(1);
+                test.copy(&picture_of(SLOW));
+            }
             assert_eq!(test.next_news(), News::Hidden(3));
-            assert!(test.on_clipboard() == Some(picture_of(SLOW + 1)));
-            test.ends_with(1);
+
+            // Once the user has brought it back, it's one like any other.
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Back);
+            test.copy(&picture_of(SLOW));
+            assert_eq!(test.next_news(), News::Over);
+            test.go.send(()).expect("go");
+            assert_eq!(test.next_news(), News::Hidden(3));
+            test.ends_with(2);
+
+            // A first look has found something, and more is to come.
+            for _ in 0..2 {
+                test.copy(&picture_of(EARLY));
+                test.is_taken_off();
+            }
+            assert_eq!(test.next_news(), News::Over);
+            assert!(test.on_clipboard().is_none());
+            test.go.send(()).expect("go");
+            assert_eq!(test.next_news(), News::Hidden(3));
+            assert!(test.on_clipboard() == Some(picture_of(EARLY + 1)));
+            test.ends_with(3);
         });
     }
 
