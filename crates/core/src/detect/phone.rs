@@ -91,10 +91,15 @@ fn parts(c: &[char], from: usize) -> Vec<Part> {
         if parts.is_empty() && sign {
             break;
         }
-        match number::group(c, start) {
-            Some(group) if !group.cut && group.digits.len() <= 15 => {
+        let whole = number::group(c, start).filter(|g| !g.cut);
+        match whole.or_else(|| number::before_word(c, start)) {
+            Some(group) if group.digits.len() <= 15 => {
                 k = group.chars.end;
+                let ends = group.cut;
                 parts.push(Part { group, sign });
+                if ends {
+                    break;
+                }
             }
             _ => break,
         }
@@ -291,6 +296,8 @@ mod tests {
             (&["+", "I", "_415-555-0169"], "+ I _415-555-0169"),
             // Its end was lost.
             (&["+44", "20", "7946"], "+44 20 7946"),
+            // The next word is stuck to it.
+            (&["phone=(202)", "555-0163code=ok"], "(202) 555-0163"),
         ] {
             assert_eq!(phones(words), vec![read], "{words:?}");
         }
@@ -333,6 +340,7 @@ mod tests {
             &["4000", "0000", "0000", "0085"],
             &["123-456-78901"],
             &["555-0142"],
+            &["212-555-0142B"],
         ] {
             assert!(phones(words).is_empty(), "{words:?}");
         }

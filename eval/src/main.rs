@@ -9,6 +9,8 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod areas;
+#[cfg(windows)]
+mod clean;
 mod detect;
 mod draw;
 mod fake;
@@ -72,6 +74,22 @@ enum Command {
         /// Instead of scoring, print what the rules read and marked in this image, by id
         #[arg(long)]
         show: Option<String>,
+    },
+    /// Clean every image from start to finish, as `snipscrub clean` does, and check which labeled
+    /// values still show in the results
+    Clean {
+        /// Folder with a *.jsonl label file and an images/ folder
+        #[arg(long)]
+        data: PathBuf,
+        /// Where to write the report
+        #[arg(long, default_value = "eval/output")]
+        out: PathBuf,
+        /// Also save the cleaned images, in <out>/clean
+        #[arg(long)]
+        save: bool,
+        /// Only the images whose id contains this, for a quick look at one kind
+        #[arg(long)]
+        only: Option<String>,
     },
     /// Check without any OCR, in seconds, whether the second pass would notice each labeled value if
     /// the OCR had skipped it
@@ -173,6 +191,12 @@ fn main() -> Result<()> {
             no_model,
             show,
         } => detect::run(&data, &out, scale, !no_model, show.as_deref()),
+        Command::Clean {
+            data,
+            out,
+            save,
+            only,
+        } => run_clean(&data, &out, save, only.as_deref()),
         Command::Areas { data } => areas::run(&data),
         Command::Generate {
             out,
@@ -191,6 +215,16 @@ fn run_ocr(data: &Path, scale: f32, out: &Path, draw: bool, model: bool) -> Resu
 #[cfg(not(windows))]
 fn run_ocr(_data: &Path, _scale: f32, _out: &Path, _draw: bool, _model: bool) -> Result<()> {
     bail!("the OCR eval needs Windows for now")
+}
+
+#[cfg(windows)]
+fn run_clean(data: &Path, out: &Path, save: bool, only: Option<&str>) -> Result<()> {
+    clean::run(data, out, save, only)
+}
+
+#[cfg(not(windows))]
+fn run_clean(_data: &Path, _out: &Path, _save: bool, _only: Option<&str>) -> Result<()> {
+    bail!("cleaning images needs Windows for now")
 }
 
 fn load_records(data: &Path) -> Result<Vec<Record>> {

@@ -18,7 +18,7 @@ use crate::{FLAGGED, Record, Span, covered_share, in_v01, load_records, pages, s
 
 /// Labels the rules are meant to find so far (ScreenLeak labels keys with a
 /// known format `secret`).
-const RULED: &[&str] = &[
+pub const RULED: &[&str] = &[
     "private_email",
     "api_key",
     "jwt",

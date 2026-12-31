@@ -40,7 +40,11 @@ fn card_at(c: &[char], at: usize) -> Option<usize> {
     let mut breaks = Vec::new();
     let mut card = None;
     let mut k = at;
-    while let Some(group) = number::group(c, k).filter(|g| !g.cut) {
+    loop {
+        let whole = number::group(c, k).filter(|g| !g.cut);
+        let Some(group) = whole.or_else(|| number::before_word(c, k)) else {
+            break;
+        };
         k = group.chars.end;
         sure += group.sure;
         digits.extend(group.digits);
@@ -181,6 +185,9 @@ mod tests {
                 &["4000", "0000", "0000", "0085", "1200"],
                 "4000 0000 0000 0085",
             ),
+            // Nor is a word the OCR stuck to it.
+            (&["card=4000000000000085code=ok"], "4000000000000085"),
+            (&["4000", "0000", "0000", "0085Sold"], "4000 0000 0000 0085"),
         ] {
             assert_eq!(cards(words), vec![card], "{words:?}");
         }

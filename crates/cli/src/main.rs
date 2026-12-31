@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use snipscrub_core::detect::WordList;
 
@@ -57,6 +57,23 @@ enum Command {
         #[arg(long)]
         reveal: bool,
     },
+    /// Hide secrets and personal info in an image: paint solid boxes over what
+    /// `scan` finds, read the result again to make sure nothing private still
+    /// shows, and only then write it as a new PNG file
+    Clean {
+        /// PNG or JPEG file to clean. It's never changed
+        image: PathBuf,
+        /// The PNG file to write
+        #[arg(short, long)]
+        out: PathBuf,
+        /// A text file with your own words to hide (names, clients, projects), one per line
+        #[arg(long)]
+        words: Option<PathBuf>,
+        /// Leave areas that look like text but can't be read as they are.
+        /// By default they're painted over too, as nothing can tell what's in them
+        #[arg(long)]
+        keep_unreadable: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +117,28 @@ fn main() -> Result<()> {
             words,
             reveal,
         } => scan(&image, scale, !no_model, &word_list(words)?, reveal),
+        Command::Clean {
+            image,
+            out,
+            words,
+            keep_unreadable,
+        } => clean(&image, &out, &word_list(words)?, keep_unreadable),
     }
+}
+
+/// Fails unless `out` is a PNG file other than `image`.
+fn check_out(image: &Path, out: &Path) -> Result<()> {
+    let png = out
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if !png {
+        bail!("the result is a PNG file: give --out a name ending in .png");
+    }
+    let real = |path: &Path| path.canonicalize().ok();
+    if real(out).is_some() && real(out) == real(image) {
+        bail!("--out is the image itself, which is never changed: give another name");
+    }
+    Ok(())
 }
 
 /// The words in the file at `path`, one per line.
@@ -127,13 +165,60 @@ fn masked(text: &str) -> String {
 }
 
 #[cfg(windows)]
-fn ocr(
-    path: &std::path::Path,
-    scale: f32,
-    boxes: bool,
-    crop: Option<Crop>,
-    model: bool,
-) -> Result<()> {
+fn format_rect(r: &snipscrub_core::Rect) -> String {
+    format!("{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.width, r.height)
+}
+
+#[cfg(windows)]
+fn print_findings(findings: &[snipscrub_core::detect::Finding], reveal: bool) {
+    for finding in findings {
+        let text = finding.text.replace('\n', " ");
+        let text = if reveal { text } else { masked(&text) };
+        let boxes: Vec<String> = finding.rects.iter().map(format_rect).collect();
+        println!("{:<16} {text}", finding.rule);
+        println!("{:<16} at {}", "", boxes.join(" "));
+    }
+}
+
+#[cfg(windows)]
+fn clean(path: &Path, out: &Path, words: &WordList, keep_unreadable: bool) -> Result<()> {
+    use snipscrub_core::{burn, clean::clean, read::Reader};
+    use std::time::Instant;
+
+    check_out(path, out)?;
+    let image = image::open(path)
+        .with_context(|| format!("couldn't open {}", path.display()))?
+        .to_rgba8();
+    let reader = Reader::new()?;
+    let started = Instant::now();
+    let mut cleaned = clean(&reader, &image, words).context("nothing was written")?;
+    let ms = started.elapsed().as_millis();
+    if !keep_unreadable {
+        burn::paint(&mut cleaned.image, &cleaned.unreadable);
+    }
+    std::fs::write(out, burn::to_png(&cleaned.image)?)
+        .with_context(|| format!("couldn't write {}", out.display()))?;
+
+    print_findings(&cleaned.findings, false);
+    for area in &cleaned.unreadable {
+        let done = if keep_unreadable {
+            "left as it is"
+        } else {
+            "painted over"
+        };
+        println!("? unreadable text at {}, {done}", format_rect(area));
+    }
+    eprintln!(
+        "{} hidden, {} unreadable areas; checked in {ms} ms, written to {}",
+        cleaned.findings.len(),
+        cleaned.unreadable.len(),
+        out.display(),
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ocr(path: &Path, scale: f32, boxes: bool, crop: Option<Crop>, model: bool) -> Result<()> {
     use snipscrub_core::read::Reader;
     use snipscrub_core::{Pass, Rect};
     use std::time::Instant;
@@ -151,7 +236,7 @@ fn ocr(
     if let Some(c) = crop {
         let (w, h) = image.dimensions();
         if c.x >= w || c.y >= h {
-            anyhow::bail!("crop starts outside the {w}x{h} image");
+            bail!("crop starts outside the {w}x{h} image");
         }
         let width = c.width.min(w - c.x);
         let height = c.height.min(h - c.y);
@@ -211,13 +296,7 @@ fn ocr(
 }
 
 #[cfg(windows)]
-fn scan(
-    path: &std::path::Path,
-    scale: f32,
-    model: bool,
-    words: &WordList,
-    reveal: bool,
-) -> Result<()> {
+fn scan(path: &Path, scale: f32, model: bool, words: &WordList, reveal: bool) -> Result<()> {
     use snipscrub_core::detect::detect;
     use snipscrub_core::read::Reader;
     use std::time::Instant;
@@ -238,15 +317,7 @@ fn scan(
     let findings = detect(&reading, words);
     let detect_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let format_rect =
-        |r: &snipscrub_core::Rect| format!("{:.0},{:.0},{:.0},{:.0}", r.x, r.y, r.width, r.height);
-    for finding in &findings {
-        let text = finding.text.replace('\n', " ");
-        let text = if reveal { text } else { masked(&text) };
-        let boxes: Vec<String> = finding.rects.iter().map(format_rect).collect();
-        println!("{:<16} {text}", finding.rule);
-        println!("{:<16} at {}", "", boxes.join(" "));
-    }
+    print_findings(&findings, reveal);
     for area in &reading.unreadable {
         println!("? unreadable text at {}", format_rect(area));
     }
@@ -259,34 +330,43 @@ fn scan(
 }
 
 #[cfg(not(windows))]
-fn scan(
-    _path: &std::path::Path,
-    _scale: f32,
-    _model: bool,
-    _words: &WordList,
-    _reveal: bool,
-) -> Result<()> {
-    anyhow::bail!("reading text needs Windows for now")
+fn clean(_path: &Path, _out: &Path, _words: &WordList, _keep_unreadable: bool) -> Result<()> {
+    bail!("reading text needs Windows for now")
 }
 
 #[cfg(not(windows))]
-fn ocr(
-    _path: &std::path::Path,
-    _scale: f32,
-    _boxes: bool,
-    _crop: Option<Crop>,
-    _model: bool,
-) -> Result<()> {
-    anyhow::bail!("reading text needs Windows for now")
+fn scan(_path: &Path, _scale: f32, _model: bool, _words: &WordList, _reveal: bool) -> Result<()> {
+    bail!("reading text needs Windows for now")
+}
+
+#[cfg(not(windows))]
+fn ocr(_path: &Path, _scale: f32, _boxes: bool, _crop: Option<Crop>, _model: bool) -> Result<()> {
+    bail!("reading text needs Windows for now")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::masked;
+    use super::*;
 
     #[test]
     fn found_text_shows_only_its_start() {
         assert_eq!(masked("lena@example.com"), "lena… (16 characters)");
         assert_eq!(masked("abc"), "…");
+    }
+
+    #[test]
+    fn the_result_never_replaces_the_image() {
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(check_out(&image, Path::new("clean.jpg")).is_err());
+        assert!(check_out(&image, Path::new("not-there-yet.PNG")).is_ok());
+
+        // The same file under another name counts as the same.
+        let shot = std::env::temp_dir().join(format!("snipscrub-test-{}.png", std::process::id()));
+        std::fs::write(&shot, b"").unwrap();
+        let folder = shot.parent().unwrap();
+        let roundabout = folder.join(".").join(shot.file_name().unwrap());
+        let same = check_out(&shot, &roundabout);
+        std::fs::remove_file(&shot).unwrap();
+        assert!(same.is_err());
     }
 }

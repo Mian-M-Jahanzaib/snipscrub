@@ -2,7 +2,7 @@
 
 Hides API keys, passwords, emails and other secrets in your screenshots, automatically, before you paste them anywhere. Runs entirely on your PC.
 
-> **Status: early development.** There's nothing to install yet. Progress lives in [docs/plan.md](docs/plan.md).
+> **Status: early development.** There's nothing to install yet, but the command-line tool already cleans screenshots if you [build it from source](#build-from-source). Progress lives in [docs/plan.md](docs/plan.md).
 
 ## The problem
 
@@ -38,8 +38,10 @@ You need Windows 10 or 11, [Rust](https://rustup.rs) and the Visual Studio C++ B
 ```
 cargo build --release
 copy <unzipped folder>\lib\onnxruntime.dll target\release\
-cargo run --release -p snipscrub -- ocr path\to\screenshot.png
+cargo run --release -p snipscrub -- clean path\to\screenshot.png --out path\to\cleaned.png
 ```
+
+That writes a copy with everything it found painted over, and leaves the original as it is. `scan` in place of `clean` only lists what it finds.
 
 ## License
 

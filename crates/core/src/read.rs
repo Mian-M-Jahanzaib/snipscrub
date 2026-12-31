@@ -17,7 +17,7 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use std::ops::Range;
 
 use crate::ink::{InkMap, ink_box, luma};
-use crate::model::{LineModel, ModelError};
+use crate::model::{LineModel, ModelError, Strips};
 use crate::{Line, Pass, Reading, Rect, Word};
 
 /// Skipped areas are re-read at this enlargement. A key the first pass
@@ -69,6 +69,17 @@ enum Prepare {
     LightText,
     /// Only the crop's darkest pixels kept, as black on white.
     DarkText,
+}
+
+/// What's known about a screenshot from reading it before, when it's read
+/// again with boxes painted over what was found. It holds the screenshot's
+/// text, so keep it only as long as the screenshot.
+#[derive(Default)]
+pub struct Notes {
+    strips: Strips,
+    /// The boxes painted over it so far. They're not text, and text beside
+    /// one doesn't go on inside it.
+    pub painted: Vec<Rect>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -129,8 +140,14 @@ impl Reader {
     /// The whole read step: reads the image once, then re-reads the areas
     /// that look like text but got no words back.
     pub fn read(&self, image: &RgbaImage) -> Result<Reading, ReadError> {
+        self.read_again(image, &mut Notes::default())
+    }
+
+    /// `read`, for a screenshot read before and painted over since. Much
+    /// faster, as most of it is still the same.
+    pub fn read_again(&self, image: &RgbaImage, notes: &mut Notes) -> Result<Reading, ReadError> {
         let first = self.first_pass(image, 1.0)?;
-        self.second_pass(image, first)
+        self.fill_in(image, first, notes)
     }
 
     /// Reads the whole image once, enlarged by `scale` first. Boxes are
@@ -147,13 +164,25 @@ impl Reader {
     /// Returns `first` (with the model's readings in place) and the new lines
     /// after it.
     pub fn second_pass(&self, image: &RgbaImage, first: Vec<Line>) -> Result<Reading, ReadError> {
+        self.fill_in(image, first, &mut Notes::default())
+    }
+
+    fn fill_in(
+        &self,
+        image: &RgbaImage,
+        first: Vec<Line>,
+        notes: &mut Notes,
+    ) -> Result<Reading, ReadError> {
+        let Notes { strips, painted } = notes;
         // Every box Windows OCR gave stays known, even where the model
         // replaces a line, so the ink under it still counts as read.
         let mut known = rects(&first);
+        let words = known.len();
+        known.extend_from_slice(painted);
         let mut lines = first;
         if let Some(model) = &self.model {
             for line in &mut lines {
-                if let Some(better) = read_code_runs(model, image, line, &known)? {
+                if let Some(better) = read_code_runs(model, image, line, &known, painted, strips)? {
                     known.extend(better.words.iter().map(|w| w.rect));
                     *line = better;
                 }
@@ -161,7 +190,9 @@ impl Reader {
         }
 
         let mut ink = InkMap::new(image);
-        ink.erase_words(&known);
+        ink.erase_boxes(painted);
+        ink.erase_words(&known[..words]);
+        ink.erase_words(&known[words + painted.len()..]);
         let reread = ink.text_areas();
 
         let mut found = Vec::new();
@@ -169,7 +200,7 @@ impl Reader {
         let mut unread = Vec::new();
         for area in &reread {
             let mut new = match &self.model {
-                Some(model) => read_area(model, image, area, &mut known)?,
+                Some(model) => read_area(model, image, area, &mut known, strips)?,
                 None => Vec::new(),
             };
             if new.is_empty() {
@@ -308,8 +339,10 @@ fn read_code_runs(
     image: &RgbaImage,
     line: &Line,
     known: &[Rect],
+    painted: &[Rect],
+    strips: &mut Strips,
 ) -> Result<Option<Line>, ReadError> {
-    let runs = runs(image, &line.words, known);
+    let runs = runs(image, &line.words, known, painted);
     let mut words = Vec::with_capacity(line.words.len());
     let mut changed = false;
     for (i, run) in runs.iter().enumerate() {
@@ -329,7 +362,7 @@ fn read_code_runs(
                 Some(next) => midpoint(&old[old.len() - 1], &line.words[next.words.start]),
                 None => image.width() as f32,
             };
-            read_run(model, image, old, &run.text, left, right)?
+            read_run(model, image, old, &run.text, left, right, strips)?
         } else {
             None
         };
@@ -356,8 +389,9 @@ fn read_run(
     text: &Rect,
     left: f32,
     right: f32,
+    strips: &mut Strips,
 ) -> Result<Option<Vec<Word>>, ReadError> {
-    let Some(read) = model.read_box(image, text, left, right)? else {
+    let Some(read) = model.read_box(image, text, left, right, strips)? else {
         return Ok(None);
     };
     let before: usize = old.iter().map(|w| visible_chars(&w.text)).sum();
@@ -382,10 +416,11 @@ struct Run {
 /// `GLUED_GAP` line heights, or holds ink no word covers (text Windows OCR
 /// skipped, as it does in the middle of glued code). Text it skipped right
 /// before the line's first word or after its last is part of their run too.
+/// A `painted` box in a gap ends the run.
 /// Any ink counts, even a lone `@` too small for the ink finder
 /// (`crate::ink`) to call text; a spreadsheet's grid joins its cells too,
 /// which measured no worse.
-fn runs(image: &RgbaImage, words: &[Word], known: &[Rect]) -> Vec<Run> {
+fn runs(image: &RgbaImage, words: &[Word], known: &[Rect], painted: &[Rect]) -> Vec<Run> {
     let Some(line) = bounds(words.iter().map(|w| w.rect)) else {
         return Vec::new();
     };
@@ -407,7 +442,8 @@ fn runs(image: &RgbaImage, words: &[Word], known: &[Rect]) -> Vec<Run> {
                 width: b.x - a.right() - 2.0,
                 ..band
             };
-            if ink_box(image, &between).is_some() {
+            let over = painted.iter().any(|p| p.overlap_area(&between) > 0.0);
+            if !over && ink_box(image, &between).is_some() {
                 run.skipped = true;
             } else {
                 runs.push(run);
@@ -503,8 +539,9 @@ fn read_area(
     image: &RgbaImage,
     area: &Rect,
     known: &mut Vec<Rect>,
+    strips: &mut Strips,
 ) -> Result<Vec<Line>, ReadError> {
-    let Some(read) = model.read_area(image, area)? else {
+    let Some(read) = model.read_area(image, area, strips)? else {
         return Ok(Vec::new());
     };
     if read.confidence < AREA_CONFIDENCE || !fills(&read.text(), area) {
@@ -809,7 +846,7 @@ mod tests {
 
     /// The runs' words, and whether text was skipped in them.
     fn split(image: &RgbaImage, words: &[Word]) -> Vec<(Range<usize>, bool)> {
-        runs(image, words, &[])
+        runs(image, words, &[], &[])
             .into_iter()
             .map(|run| (run.words, run.skipped))
             .collect()
@@ -829,6 +866,22 @@ mod tests {
     }
 
     #[test]
+    fn a_painted_box_ends_the_text_beside_it() {
+        // "url=" and "code=x" around a box painted over an address.
+        let painted = rect(46.0, 8.0, 48.0, 14.0);
+        let image = with_ink(&[painted]);
+        let words = [word("url=", 10.0, 30.0), word("code=x", 100.0, 40.0)];
+        assert_eq!(split(&image, &words), [(0..2, true)]);
+        let found: Vec<_> = runs(&image, &words, &[painted], &[painted])
+            .into_iter()
+            .map(|run| (run.words, run.skipped))
+            .collect();
+        assert_eq!(found, [(0..1, false), (1..2, false)]);
+        // Nor does the line's last word go on into the box.
+        assert!(!runs(&image, &words[..1], &[painted], &[painted])[0].skipped);
+    }
+
+    #[test]
     fn an_underscore_below_the_line_joins_its_words() {
         // "mateo" and "hughes" around an underscore that Windows OCR skipped.
         let image = with_ink(&[rect(61.0, 21.0, 9.0, 1.0)]);
@@ -842,15 +895,15 @@ mod tests {
         let letters = [0.0, 8.0, 16.0].map(|x| rect(104.0 + x, 12.0, 5.0, 8.0));
         let image = with_ink(&letters);
         let words = [word("kepler.example.", 20.0, 80.0)];
-        let found = runs(&image, &words, &[]);
+        let found = runs(&image, &words, &[], &[]);
         assert!(found[0].skipped);
         assert_eq!((found[0].text.x, found[0].text.right()), (20.0, 125.0));
 
         // Not when it's a word of its own, or just the line of a border.
         let known = rect(104.0, 12.0, 21.0, 8.0);
-        assert!(!runs(&image, &words, &[known])[0].skipped);
+        assert!(!runs(&image, &words, &[known], &[])[0].skipped);
         let border = with_ink(&[rect(103.0, 0.0, 1.0, 40.0)]);
-        assert!(!runs(&border, &words, &[])[0].skipped);
+        assert!(!runs(&border, &words, &[], &[])[0].skipped);
     }
 
     #[test]
@@ -863,7 +916,7 @@ mod tests {
             text: "-".to_string(),
             rect: rect(x, 15.0, 5.0, 1.0),
         };
-        let found = runs(&image, &[dash(50.0), dash(125.0)], &[]);
+        let found = runs(&image, &[dash(50.0), dash(125.0)], &[], &[]);
         assert_eq!(found.len(), 1);
         assert!(found[0].skipped);
         assert_eq!((found[0].text.y, found[0].text.height), (8.0, 14.0));

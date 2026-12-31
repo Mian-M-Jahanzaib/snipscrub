@@ -158,11 +158,21 @@ impl InkMap {
     /// spills past the box.
     pub fn erase_words(&mut self, words: &[Rect]) {
         for rect in words {
-            let margin = (rect.height * WORD_MARGIN).max(2.0);
-            let (x0, y0, x1, y1) = self.bounds(&rect.expand(margin));
-            for y in y0..y1 {
-                self.ink[y * self.width + x0..y * self.width + x1].fill(0);
-            }
+            self.erase(&rect.expand((rect.height * WORD_MARGIN).max(2.0)));
+        }
+    }
+
+    /// Erases boxes painted over the image, down to their edges.
+    pub fn erase_boxes(&mut self, painted: &[Rect]) {
+        for rect in painted {
+            self.erase(&rect.expand(1.0));
+        }
+    }
+
+    fn erase(&mut self, rect: &Rect) {
+        let (x0, y0, x1, y1) = self.bounds(rect);
+        for y in y0..y1 {
+            self.ink[y * self.width + x0..y * self.width + x1].fill(0);
         }
     }
 

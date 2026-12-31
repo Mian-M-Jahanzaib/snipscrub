@@ -42,6 +42,26 @@ pub(super) fn group(chars: &[char], at: usize) -> Option<Group> {
     })
 }
 
+/// The digits starting at `at` up to a word the OCR stuck to them, as in
+/// `card=4000000000005753code=declined`. Only what was read as digits counts,
+/// as the word may start with an `S` or `o`. One letter is no word: `5309B`
+/// is a part number.
+pub(super) fn before_word(chars: &[char], at: usize) -> Option<Group> {
+    let digits: Vec<u32> = chars
+        .get(at..)?
+        .iter()
+        .map_while(|c| c.to_digit(10))
+        .collect();
+    let end = at + digits.len();
+    let word = chars.get(end..end + 2)?.iter().all(|c| c.is_alphabetic());
+    (word && !digits.is_empty()).then_some(Group {
+        chars: at..end,
+        sure: digits.len(),
+        digits,
+        cut: true,
+    })
+}
+
 /// Whether a space, real or soft, is at `k`.
 pub(super) fn space(chars: &[char], k: usize) -> bool {
     chars.get(k).is_some_and(|&c| c == ' ' || c == SOFT)
@@ -94,6 +114,16 @@ mod tests {
         assert_eq!(digits("is it"), None);
         assert_eq!(digits("x1"), None);
         assert_eq!(digits(""), None);
+    }
+
+    #[test]
+    fn a_word_stuck_to_digits_is_left_out() {
+        let digits = |s: &str| before_word(&chars(s), 0).map(|g| g.digits);
+        assert_eq!(digits("53code=ok"), Some(vec![5, 3]));
+        assert_eq!(digits("53Sold"), Some(vec![5, 3]));
+        for none in ["53", "53 code", "53B", "53B7", "code"] {
+            assert_eq!(digits(none), None, "{none}");
+        }
     }
 
     #[test]

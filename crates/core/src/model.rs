@@ -11,6 +11,9 @@
 //! Windows keeps an older `onnxruntime.dll` of its own in System32. Its
 //! telemetry is switched off (docs/decisions/0007).
 
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -76,6 +79,16 @@ impl ModelLine {
     }
 }
 
+/// What the model read in the strips of one screenshot, so it never reads
+/// the same one twice: when the screenshot is read again with boxes painted
+/// over parts of it, most strips are still the same. It holds the text of the
+/// screenshot, so keep it only as long as that.
+#[derive(Default)]
+pub struct Strips {
+    /// By a strip's width, height and a hash of its pixels.
+    read: HashMap<(u32, u32, u64), Read>,
+}
+
 /// Reads single lines of text with the PP-OCRv5 model.
 pub struct LineModel {
     session: Mutex<Session>,
@@ -113,9 +126,10 @@ impl LineModel {
         &self,
         image: &RgbaImage,
         area: &Rect,
+        strips: &mut Strips,
     ) -> Result<Option<ModelLine>, ModelError> {
         match ink_box(image, area) {
-            Some(text) => self.read_box(image, &text, 0.0, image.width() as f32),
+            Some(text) => self.read_box(image, &text, 0.0, image.width() as f32, strips),
             None => Ok(None),
         }
     }
@@ -130,6 +144,7 @@ impl LineModel {
         text: &Rect,
         left: f32,
         right: f32,
+        strips: &mut Strips,
     ) -> Result<Option<ModelLine>, ModelError> {
         let (width, height) = image.dimensions();
         let margin = (text.height * MARGIN).max(2.0);
@@ -144,9 +159,36 @@ impl LineModel {
         if x1 <= x0 || y1 <= y0 {
             return Ok(None);
         }
-        let crop = imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
-        let (input, input_width) = prepare(&crop);
+        let strip = imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
+        let mut pixels = DefaultHasher::new();
+        strip.as_raw().hash(&mut pixels);
+        let key = (strip.width(), strip.height(), pixels.finish());
+        let read = match strips.read.get(&key) {
+            Some(read) => read.clone(),
+            None => {
+                let read = self.read_strip(&strip)?;
+                strips.read.insert(key, read.clone());
+                read
+            }
+        };
 
+        let line = Rect {
+            x: x0 as f32,
+            y: text.y,
+            width: (x1 - x0) as f32,
+            height: text.height,
+        };
+        // One output step covers this many pixels of the strip.
+        let step = line.width / read.steps as f32;
+        Ok(Some(ModelLine {
+            words: place_words(image, split_words(&read), line, step),
+            confidence: read.confidence,
+        }))
+    }
+
+    /// Runs the model on one strip.
+    fn read_strip(&self, strip: &RgbaImage) -> Result<Read, ModelError> {
+        let (input, input_width) = prepare(strip);
         let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let tensor = Tensor::from_array((
             [1usize, 3, INPUT_HEIGHT as usize, input_width as usize],
@@ -163,19 +205,7 @@ impl LineModel {
             return Err(ModelError::Mismatch);
         }
 
-        let read = decode(probs, steps, classes, &self.chars);
-        let line = Rect {
-            x: x0 as f32,
-            y: text.y,
-            width: (x1 - x0) as f32,
-            height: text.height,
-        };
-        // One output step covers this many pixels of the crop.
-        let step = line.width / steps as f32;
-        Ok(Some(ModelLine {
-            words: place_words(image, split_words(&read), line, step),
-            confidence: read.confidence,
-        }))
+        Ok(decode(probs, steps, classes, &self.chars))
     }
 }
 
@@ -260,10 +290,12 @@ fn prepare(crop: &RgbaImage) -> (Vec<f32>, u32) {
 }
 
 /// What the model output, before it's placed in the image.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Read {
     /// Each character with the first and last output step it was read at.
     chars: Vec<(char, usize, usize)>,
+    /// How many steps there were.
+    steps: usize,
     confidence: f32,
 }
 
@@ -299,6 +331,7 @@ fn decode(probs: &[f32], steps: usize, classes: usize, chars: &[char]) -> Read {
     };
     Read {
         chars: read,
+        steps,
         confidence,
     }
 }
@@ -441,6 +474,7 @@ mod tests {
                 ('v', 6, 7),
                 (' ', 8, 8),
             ],
+            steps: 9,
             confidence: 1.0,
         };
         assert_eq!(
@@ -517,11 +551,13 @@ mod tests {
             width: 180.0,
             height: 16.0,
         };
-        assert_eq!(model.read_area(&image, &area).expect("read"), None);
+        let mut strips = Strips::default();
+        let nothing = model.read_area(&image, &area, &mut strips);
+        assert_eq!(nothing.expect("read"), None);
         // Made to read a blank box, the model still outputs something, but
         // it isn't sure enough for the read step to use it.
         let read = model
-            .read_box(&image, &area, 0.0, 200.0)
+            .read_box(&image, &area, 0.0, 200.0, &mut strips)
             .expect("read")
             .expect("line");
         assert!(read.confidence < crate::read::AREA_CONFIDENCE, "{read:?}");

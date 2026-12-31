@@ -19,6 +19,8 @@ Do NOT load: the images themselves into the repo, or reports and drawings into c
 3. It reads every image with both passes, looks for each labeled sensitive text in what was read, and scores it twice: against the first pass alone and against both passes. Look-alikes (labels starting `decoy_`, such as version numbers, UUIDs and masked keys) are left out: they test the rules, not reading. So is text cut off by an edge (`"cut": true` in the labels), which can't be read whole. It saves what it read for the next step.
 4. Run `cargo run --release -p snipscrub-eval -- detect --data <folder>`, with the same `--out`, `--scale` and `--no-model` as the `ocr` run. It runs the rules on the saved readings, which takes seconds, and scores them: how much of each labeled value the boxes cover, and whether each mark lies on labeled text, on a look-alike, or elsewhere. Values no rule is meant to find (names, companies, projects) are given to it as each image's own word list, scored apart. `--show <image id>` prints instead what the rules read and marked in one image, and what's labeled there.
 
+5. Run `cargo run --release -p snipscrub-eval -- clean --data <folder>`. It cleans every image as `snipscrub clean` does, and looks at the pixels of the result: how much of each labeled value's ink still shows. That takes a few minutes for 200 images; `--only <part of an id>` cleans just some, such as `--only mail`. `--save` keeps the cleaned images, to look at.
+
 To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `cargo run --release -p snipscrub-eval -- areas --data <folder>` first. It needs no OCR and takes seconds: it tells which labeled values the second pass would still notice if the OCR had skipped them.
 
 | File | What it does |
@@ -28,6 +30,7 @@ To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `
 | `src/ocr.rs` | runs the read step and writes the report |
 | `src/saved.rs` | the readings `ocr` saves and `detect` loads |
 | `src/detect.rs` | runs the detect step on saved readings and writes the report |
+| `src/clean.rs` | `clean`: runs the whole pipeline and writes the report |
 | `src/generate.rs` | `generate`: renders the pages with Edge and writes the labels |
 | `src/pages/` | the page templates: `code.rs` (editor, terminal, Notepad), `office.rs` (mail, chat, browser, spreadsheet, settings) |
 | `src/fake.rs` | fake values that look real: reserved example domains, documentation IP ranges, test card numbers, key formats with random bodies |
@@ -39,9 +42,10 @@ To check a change to how skipped text is found (`crates/core/src/ink.rs`), run `
 - `output/ocr-<data folder>-scale-<N>.md` (`-no-model` added to the name with `--no-model`): per-label scores after both passes, the first pass alone for comparison, how many areas the second pass re-read and how many stayed unreadable, how many lines the line model read, timing, v0.1 scores split by app, theme, scale and font where the labels say, every span not read exactly, and a per-image table of what the second pass did.
 - `output/readings-<data folder>-scale-<N>.jsonl`: what `ocr` read, one line per image.
 - `output/detect-<data folder>-scale-<N>.md`: per-label coverage, marks per rule and where they lie, timing, and lists of the values not covered (with what was read there, and whether the area was flagged for review), marks on look-alikes, marks where nothing is labeled, and marks reaching past labeled text.
+- `output/clean-<data folder>-scale-1.md`: per label, how many values are hidden, half hidden or still show, how many look-alikes were hidden for nothing, timing, images it gave up on, and a list of the values that show. With `--save`, the cleaned images in `output/clean/`.
 - From `generate`: `images/`, `pages/` (the HTML behind each image), `labels.jsonl` and a `README.txt` saying how the set was made. A labeled value cut off by an edge is labeled `"cut": true`, with the box of the part shown.
 - `output/draw/<image>.png` with `--draw`: word boxes and areas drawn on a copy of each test image (colors listed in the report).
 
 ## Check
 
-A person reads the "all v0.1 labels" row, the skipped count and the misses list of the `ocr` report, and the "all with a rule" row, the marks not on labeled text and the misses list of the `detect` report, then records the results in `docs/plan.md`. Published numbers must credit ScreenLeak.
+A person reads the "all v0.1 labels" row, the skipped count and the misses list of the `ocr` report, and the "all with a rule" row, the marks not on labeled text and the misses list of the `detect` report, and the values that show in the `clean` report, then records the results in `docs/plan.md`. Published numbers must credit ScreenLeak.

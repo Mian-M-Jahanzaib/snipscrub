@@ -8,8 +8,10 @@ One job: turn a screenshot into a safe one. The app and the command-line tool bo
 |---|---|---|---|
 | 1 | read: OCR every word, with its box, in two passes. Windows OCR reads the whole image; then the line model reads again the parts of lines that may hold secrets, and the lines of text no word covers (`src/ink.rs` finds them), with Windows OCR enlarged as a fallback | `src/read.rs`, `src/ink.rs`, `src/model.rs` | done ([0008](../../docs/decisions/0008-windows-ocr-with-second-pass.md), [0009](../../docs/decisions/0009-line-model-for-code-text.md), [0014](../../docs/decisions/0014-look-for-skipped-text-line-by-line.md)) |
 | 2 | detect: rules mark sensitive text in the words read, and the boxes to cover. Words are joined into runs of text, look-alikes cleaned, and each rule matches a value's shape | `src/detect/` | emails, keys of known formats and private keys ([0010](../../docs/decisions/0010-rules-match-shapes-in-joined-text.md)); IP addresses, card and phone numbers ([0012](../../docs/decisions/0012-numbers-count-by-shape-and-context.md)); passwords and other named secrets, logins in URLs, the user's own words ([0013](../../docs/decisions/0013-names-give-secrets-away.md)) |
-| 3 | burn: solid-fill the boxes, encode a fresh PNG | `src/burn.rs` | not started |
-| 4 | verify: read the output again, confirm nothing covered is readable | `src/verify.rs` | not started |
+| 3 | burn: paint the boxes on a copy in one solid color, encode a fresh PNG | `src/burn.rs` | done ([0005](../../docs/decisions/0005-solid-fill-redaction.md), [0015](../../docs/decisions/0015-look-again-until-nothing-shows.md)) |
+| 4 | verify: read the painted image again, run the rules on what still shows, and check that every box is one color. What's found is painted over too, until nothing is | `src/verify.rs` | done ([0015](../../docs/decisions/0015-look-again-until-nothing-shows.md)) |
+
+`clean` in `src/clean.rs` runs all four.
 
 Rust module names can't start with a digit, so order lives in this table instead of numbered folders.
 
@@ -27,7 +29,7 @@ Do NOT load: `crates/cli/`, `eval/`.
 
 - From the read step, a `Reading`: lines of `Word { text, rect }`, each marked with what found it (`Pass::First`, `Second`, `Model` or `CodeLine`), plus the areas the second pass re-read and those still unreadable (for the user to review).
 - From the detect step, a `Finding { rule, text, rects }` for each value found: the rule's name, the text it matched, and the boxes to cover.
-- Later, a redacted image plus the list of what was covered.
+- From `clean`, a `Cleaned { image, findings, unreadable }`: the painted image, what was painted over, and the areas nobody could read, which are left as they are for the caller to decide about. An error means there's no image that's safe to share. `burn::to_png` turns the image into the file to save.
 
 ## Adding a rule
 

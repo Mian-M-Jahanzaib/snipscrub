@@ -1,14 +1,19 @@
 //! Find and permanently hide secrets and personal info in screenshots.
 //!
-//! The pipeline runs in this order: read, detect, burn, verify.
-//! The read and detect steps exist so far; see `CONTEXT.md` for the plan.
+//! The pipeline runs in this order: read, detect, burn, verify. `clean` runs
+//! all of it; `CONTEXT.md` says what each step does.
 
+pub mod burn;
+#[cfg(windows)]
+pub mod clean;
 pub mod detect;
 pub mod ink;
 #[cfg(windows)]
 pub mod model;
 #[cfg(windows)]
 pub mod read;
+#[cfg(windows)]
+pub mod verify;
 
 /// A rectangle in image pixels, measured from the top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]

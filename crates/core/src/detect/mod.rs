@@ -87,6 +87,26 @@ pub struct Finding {
 /// user's own words.
 pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
+    let mut hits = in_runs(&texts, own_words);
+    hits.extend(named::find_apart(&texts));
+    hits.extend(private_key::find(&texts));
+    hits.extend(named::find_again(&texts, &hits));
+    findings(&texts, hits)
+}
+
+/// What still shows in a painted image, given its reading. The rules run as
+/// in `detect`, except the one that looks for a value apart from its name:
+/// with their values painted over, the names left would each take the next
+/// text beside or below them for theirs.
+pub fn detect_left(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
+    let texts = runs(reading);
+    let mut hits = in_runs(&texts, own_words);
+    hits.extend(private_key::find(&texts));
+    findings(&texts, hits)
+}
+
+/// What the rules that see one run of text at a time find.
+fn in_runs(texts: &[Text], own_words: &WordList) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
         let found = RULES.iter().flat_map(|find| find(text));
@@ -97,11 +117,13 @@ pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
             boxes: None,
         }));
     }
-    hits.extend(named::find_apart(&texts));
-    hits.extend(private_key::find(&texts));
+    hits
+}
+
+fn findings(texts: &[Text], hits: Vec<Hit>) -> Vec<Finding> {
     drop_contained(hits)
         .iter()
-        .map(|hit| finding(&texts, hit))
+        .map(|hit| finding(texts, hit))
         .collect()
 }
 
@@ -492,6 +514,14 @@ mod testing {
         line
     }
 
+    /// `line` moved `dy` px down.
+    pub fn lowered(mut line: Line, dy: f32) -> Line {
+        for word in &mut line.words {
+            word.rect.y += dy;
+        }
+        line
+    }
+
     /// A key-shaped string, built at run time so that no secret scanner
     /// finds a key in the source: `prefix` and then `len` letters and digits.
     pub fn key(prefix: &str, len: usize) -> String {
@@ -606,6 +636,26 @@ mod tests {
             rects: vec![reading.lines[0].words[2].rect],
         };
         assert_eq!(found(&["Today", "lena"]), vec![email, own]);
+    }
+
+    #[test]
+    fn a_name_whose_value_is_painted_over_takes_no_other() {
+        let below = |mut line: Line| {
+            line.words.iter_mut().for_each(|w| w.rect.y += 15.0);
+            line
+        };
+        let reading = Reading {
+            lines: vec![
+                spaced(&["Bearer"]),
+                below(spaced(&["build-7f3a9c5e7b1d"])),
+                below(shifted(spaced(&["lena@example.com"]), 300.0)),
+            ],
+            ..Reading::default()
+        };
+        let rules = |found: Vec<Finding>| found.iter().map(|f| f.rule).collect::<Vec<_>>();
+        let none = WordList::default();
+        assert_eq!(rules(detect(&reading, &none)), vec!["email", "secret"]);
+        assert_eq!(rules(detect_left(&reading, &none)), vec!["email"]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use super::keys::{look_alike, word_at};
 use super::number::{space, words_before};
-use super::{Hit, Match, SOFT, Text};
+use super::{Hit, Match, SOFT, Text, WordList};
 use crate::Rect;
 
 const PASSWORD: &str = "password";
@@ -75,6 +75,8 @@ const OTHER_KEYS: &[&str] = &[
     "rsa",
 ];
 const NEAR: usize = 8;
+/// The shortest secret looked for in the rest of the image.
+const AGAIN: usize = 6;
 /// The shortest random-looking value, and the shortest made of hex digits.
 const RANDOM: usize = 20;
 const RANDOM_HEX: usize = 32;
@@ -211,6 +213,36 @@ pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// The secrets among `hits` that show up again without their name, as in a
+/// log line or a command's output.
+pub(super) fn find_again(texts: &[Text], hits: &[Hit]) -> Vec<Hit> {
+    let mut again = Vec::new();
+    for rule in [PASSWORD, SECRET] {
+        let values = hits
+            .iter()
+            .filter(|hit| hit.rule == rule)
+            .flat_map(|hit| &hit.parts)
+            .map(|(run, chars)| texts[*run].string(chars.clone()))
+            .filter(|value| stands_out(value));
+        let values = WordList::new(values);
+        for (run, text) in texts.iter().enumerate() {
+            again.extend(values.find(text).into_iter().map(|found| Hit {
+                rule,
+                parts: vec![(run, found.chars)],
+                boxes: None,
+            }));
+        }
+    }
+    again
+}
+
+/// Whether `value` can't be an ordinary word, as `postgres` can.
+fn stands_out(value: &str) -> bool {
+    let letter = value.contains(|c: char| c.is_alphabetic());
+    let other = value.contains(|c: char| c.is_ascii_digit() || is_odd(c));
+    letter && other && value.chars().count() >= AGAIN
 }
 
 /// How far `b` is to the right of `a`, if it's on the same row and near.
@@ -539,7 +571,8 @@ fn likely(rule: &str, value: &str, sign: Sign, quoted: bool, line: bool) -> bool
         // `PWD` is where a shell is.
         Sign::Env => rule != PASSWORD || !place(value),
         Sign::Set => !code(value) && (digit || (symbol && kinds > 1) || (line && !upper)),
-        _ if code(value) => false,
+        // In a sentence, `10:42pm` and `2026-06-23T18:39Z` are times.
+        _ if code(value) || value.chars().filter(|c| c.is_alphabetic()).count() < 3 => false,
         Sign::Is => (digit && length >= 6) || (kinds >= 3 && inside),
         Sign::Space => {
             let long = digit && length >= 16 && !of_words(value);
@@ -668,9 +701,10 @@ fn option(c: &[char], k: usize) -> Option<(&'static str, Range<usize>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{glued, key, layout, shifted, spaced};
+    use super::super::detect;
+    use super::super::testing::{glued, key, layout, lowered, shifted, spaced};
     use super::*;
-    use crate::Line;
+    use crate::{Line, Reading};
 
     fn secrets(line: &str) -> Vec<(&'static str, String)> {
         let words: Vec<&str> = line.split(' ').collect();
@@ -876,6 +910,39 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_secret_again_without_its_name() {
+        let again = |lines: &[&str]| {
+            let lines: Vec<Line> = lines
+                .iter()
+                .map(|line| spaced(&line.split(' ').collect::<Vec<_>>()))
+                .collect();
+            let reading = Reading {
+                lines: lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, line)| lowered(line, 40.0 * n as f32))
+                    .collect(),
+                ..Reading::default()
+            };
+            let found = detect(&reading, &WordList::default()).into_iter();
+            found.map(|f| f.text).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            again(&[
+                "DB_PASSWORD=Winter2026!",
+                "login with Winter2026! failed",
+                "Winter2026 sale"
+            ]),
+            vec!["Winter2026!", "Winter2026!"]
+        );
+        // An ordinary word stays elsewhere.
+        assert_eq!(
+            again(&["POSTGRES_PASSWORD=postgres", "image: postgres:16"]),
+            vec!["postgres"]
+        );
+    }
+
+    #[test]
     fn what_comes_after_a_name_is_often_something_else() {
         for lines in [
             // An empty value, and the line after it.
@@ -937,6 +1004,7 @@ mod tests {
             "token expired 14 days ago",
             "first pass 1200ms, second pass 90ms",
             "Token: 4096",
+            "Bearer 2026-06-23T18:39:39.756Z",
             "Password: 8-20 characters",
             "Copy your secret key. Copy it now: you won't see it again",
             "fix secret validation results #434",
