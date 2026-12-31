@@ -66,6 +66,8 @@ const fn format(
 pub(super) const FORMATS: &[Format] = &[
     // Clouds and hosting
     format("aws-access-key", &["AKIA", "ASIA"], "", 14, 20),
+    // `AKIA...` in base64, as Kubernetes shows secrets
+    format("aws-access-key", &["QUtJQ"], "=", 21, 24),
     // The start of every session token, `!` and `origin` in base64
     format("aws-session-token", &["IQoJb3JpZ2lu"], "+/=", 40, ANY),
     format("aws-api-key", &["ABSK"], "+/=", 90, ANY),

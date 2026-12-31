@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use super::{Hit, SOFT, Text};
+use super::{Hit, SOFT, Text, Wraps};
 use crate::Rect;
 
 const RULE: &str = "private-key";
@@ -42,7 +42,7 @@ struct Row {
     rect: Rect,
 }
 
-pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
+pub(super) fn find(texts: &[Text], wraps: &Wraps) -> Vec<Hit> {
     let mut lines: Vec<(usize, Rect)> = texts
         .iter()
         .enumerate()
@@ -55,6 +55,19 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
         let Some(begin) = begin(&texts[begin_line]) else {
             continue;
         };
+        if let Some(chars) = on_one_line(&texts[begin_line]) {
+            // It may go on in the rows after it.
+            let wrapped = wraps.from(texts, begin_line).and_then(|line| {
+                let chars = on_one_line(&line.text)?;
+                Some(line.parts(&chars))
+            });
+            hits.push(Hit {
+                rule: RULE,
+                parts: wrapped.unwrap_or_else(|| vec![(begin_line, chars)]),
+                boxes: None,
+            });
+            continue;
+        }
         let height = begin_box.height;
         let right_edge = begin.left + LINE_CHARS * begin.char_width;
         let mut rows: Vec<Row> = Vec::new();
@@ -101,9 +114,11 @@ pub(super) fn find(texts: &[Text]) -> Vec<Hit> {
             };
             let lined_up = if rows.is_empty() {
                 // The box for `BEGIN` may take in the dashes, where a font
-                // draws them as one long line.
+                // draws them as one long line. After `KEY="-----BEGIN ...`,
+                // the lines start where that one does.
                 let slack = ALIGN * height;
-                rect.x >= begin.left - slack && rect.x <= begin.word + slack
+                let from_start = (rect.x - begin_box.x).abs() <= slack;
+                from_start || rect.x >= begin.left - slack && rect.x <= begin.word + slack
             } else {
                 // On the left with the lines above, or on the right for a
                 // line the OCR read only the end of.
@@ -171,6 +186,32 @@ fn begin(text: &Text) -> Option<Begin> {
         word,
         char_width,
     })
+}
+
+/// A key on one line, from its BEGIN on to its END or as far as the line
+/// shows, as JSON and `.env` files have it: with `\n` for the ends of lines.
+fn on_one_line(text: &Text) -> Option<Range<usize>> {
+    let folded = fold(text);
+    let begin = marker(&folded, "BEGIN")?;
+    let rest = &folded[begin..];
+    let key = rest
+        .windows(3)
+        .position(|w| w[0].1 == 'K' && w[2].1 == 'Y')?;
+    let body = begin + key + 3;
+    let end = marker(&folded[body..], "END").map_or(folded.len(), |end| body + end);
+    // Without the `n` of a `\n`
+    let signs = |c: char| c.is_ascii_alphanumeric() || "+/=\\".contains(c);
+    let of_key = folded[body..end]
+        .iter()
+        .take_while(|(_, c)| signs(*c))
+        .count();
+    // `\nXXXX\nXXXX\n` in a manual only stands for one.
+    let mut lines = folded[body..body + of_key].split(|(_, c)| *c == '\\');
+    let whole = lines.any(|line| line.len() >= FULL_LINE);
+    let last = folded[..body + of_key].last()?.0;
+    let dash = |k: &usize| matches!(text.chars[*k], '-' | ' ' | SOFT);
+    let start = (0..folded[begin].0).rev().take_while(dash).last();
+    whole.then(|| start.unwrap_or(folded[begin].0)..last + 1)
 }
 
 /// The line's letters, upper case, with the look-alikes OCR reads for `I`
@@ -320,7 +361,7 @@ mod tests {
 
     fn hits(lines: &[Line]) -> (Vec<Text<'_>>, Vec<Hit>) {
         let texts: Vec<Text> = lines.iter().map(|line| Text::new(&[line])).collect();
-        let hits = find(&texts);
+        let hits = find(&texts, &Wraps::new(&texts));
         (texts, hits)
     }
 
@@ -357,6 +398,34 @@ mod tests {
                 (4, "Wg==".to_string())
             ]]
         );
+    }
+
+    #[test]
+    fn finds_keys_on_one_line() {
+        let (begin, end) = (marker_line("BEGIN"), marker_line("END"));
+        let (a, b) = (key("MIIE", 60), key("", 30));
+        // As JSON has it, whole and cut off by the window's edge
+        let whole = format!("\"private_key\":·\"{begin}\\n{a}\\n{b}==\\n{end}\\n\",");
+        let cut = format!("PRIVATE_KEY=\"{begin}\\n{a}");
+        for line in [whole, cut] {
+            let words: Vec<&str> = line.split([' ', '·']).collect();
+            let shown = found(&page(&[words]));
+            assert_eq!(shown.len(), 1, "{line}");
+            let key = &shown[0][0].1;
+            assert!(key.starts_with("-----BEGIN"), "{key}");
+            assert!(key.contains(&a) && line.contains(key.as_str()), "{key}");
+        }
+        let manual = format!("key=\"{begin}\\nXXXX\\nXXXX\\nXXXX\\nXXXX\\n{end}\"");
+        let words: Vec<&str> = manual.split(' ').collect();
+        assert!(found(&page(&[words])).is_empty());
+    }
+
+    #[test]
+    fn the_lines_can_start_left_of_begin() {
+        let begin = format!("PRIVATE_KEY=\"{}", marker_line("BEGIN"));
+        let (a, b) = (key("MIIE", 60), key("", 64));
+        let lines = page(&[vec![begin.as_str()], vec![a.as_str()], vec![b.as_str()]]);
+        assert_eq!(found(&lines), vec![vec![(1, a.clone()), (2, b.clone())]]);
     }
 
     #[test]

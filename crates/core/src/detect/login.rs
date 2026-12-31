@@ -1,9 +1,14 @@
 //! Logins in one piece: URLs with a password in them
 //! (`postgres://app:...@10.0.0.5/prod`), with or without what the URL starts
-//! with, and database connection strings (`Server=db;User Id=sa;Password=...;`).
+//! with, database connection strings (`Server=db;User Id=sa;Password=...;`),
+//! lines of a `.pgpass` file and the text of a Wi-Fi code.
 //! Those of a database are hidden whole, as they also say where it is; in a
 //! web address, only the user and password are.
 
+use std::net::Ipv4Addr;
+use std::ops::Range;
+
+use super::named::PASSWORD;
 use super::{Match, SOFT, Text, looks, number};
 
 pub(super) const URL: &str = "url-with-password";
@@ -24,7 +29,8 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         let login = url(c, k)
             .or_else(|| bare(c, k))
             .map(|chars| (URL, chars))
-            .or_else(|| connection(c, k).map(|chars| (CONNECTION, chars)));
+            .or_else(|| connection(c, k).map(|chars| (CONNECTION, chars)))
+            .or_else(|| in_fields(c, k).map(|chars| (PASSWORD, chars)));
         k = match login {
             Some((rule, chars)) => {
                 let end = chars.end;
@@ -39,7 +45,7 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
 
 /// The URL whose `://` starts at `k`, if it has a password. The OCR puts
 /// spaces around signs at times: `postgres : //app : ...@db. example . org`.
-fn url(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
+fn url(c: &[char], k: usize) -> Option<Range<usize>> {
     let skip = |k: usize| k + usize::from(number::space(c, k));
     let slashes = skip(k + 1);
     if c[k] != ':' || c.get(slashes..slashes + 2) != Some(&['/', '/']) {
@@ -64,7 +70,7 @@ fn scheme(c: &[char], k: usize) -> Option<usize> {
 
 /// The login that `text` ends in, if it was broken before the `@`:
 /// `postgres://app:9s8dK`. A port has no letters, and a name no digits.
-pub(super) fn cut(text: &Text) -> Option<std::ops::Range<usize>> {
+pub(super) fn cut(text: &Text) -> Option<Range<usize>> {
     let c = &text.chars;
     let sign = c.windows(3).rposition(|w| w == [':', '/', '/'])?;
     let login = text.string(sign + 3..c.len());
@@ -79,10 +85,15 @@ pub(super) fn cut(text: &Text) -> Option<std::ops::Range<usize>> {
 
 /// The login at `k` without the start of a URL, or with one that was
 /// misread: `app:...@10.0.0.5:5432/prod`, or `app:...@tcp(10.0.0.5:3306)/prod`
-/// in Go. The port tells it from other text with a `:` and an `@`.
-fn bare(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
+/// in Go. The port, or an address of numbers (`corp/dana:...@10.0.0.5`), tells
+/// it from other text with a `:` and an `@`.
+fn bare(c: &[char], k: usize) -> Option<Range<usize>> {
     let in_name = |c: &char| c.is_ascii_alphanumeric() || "._%+-".contains(*c);
-    let inside = k > 0 && (in_name(&c[k - 1]) || c[k - 1] == '/' || c[k - 1] == ':');
+    // `corp/`, the domain of a Windows user, but not a part of a path
+    let before = c[..k].strip_suffix(&['/']).unwrap_or_default();
+    let domain = before.iter().rev().take_while(|c| in_name(c)).count();
+    let in_domain = domain > 0 && before.iter().rev().nth(domain) != Some(&'/');
+    let inside = k > 0 && (in_name(&c[k - 1]) || c[k - 1] == '/' && !in_domain || c[k - 1] == ':');
     let name = c[k..].iter().take_while(|c| in_name(c)).count();
     if inside || name == 0 || c.get(k + name) != Some(&':') {
         return None;
@@ -104,7 +115,11 @@ fn bare(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
     let has_port = c.get(host + len) == Some(&':')
         && matches!(digits, 2..=5)
         && !after.is_some_and(|c| c.is_alphanumeric());
-    (len > 0 && has_port).then(|| k..url_end(c, host))
+    let address: String = c[host..host + len].iter().collect();
+    if address.parse::<Ipv4Addr>().is_ok() && !has_port && password >= 4 {
+        return Some(k..host - 1);
+    }
+    (len > 0 && has_port && !in_domain).then(|| k..url_end(c, host))
 }
 
 /// Where the host starts, after `user:password@` at `from`. The user's name
@@ -116,7 +131,13 @@ fn after_login(c: &[char], from: usize) -> Option<usize> {
     let login: String = rest[..at].iter().filter(|&&c| c != SOFT).collect();
     let (user, password) = login.split_once(':')?;
     let (user, password) = (user.trim(), password.trim());
-    let whole = !login.contains(['/', '?', '#', '"', '<', '>'])
+    // `http://localhost:3000?email=lena@example.com` has none, but people do
+    // leave a `#` in a password as it is.
+    let port = password.trim_start_matches(|c: char| c.is_ascii_digit());
+    let port = port.len() < password.len() && port.starts_with(['?', '#']);
+    let whole = !login.contains(['/', '"', '<', '>'])
+        && !user.contains(['?', '#'])
+        && !port
         && user.matches(' ').count() <= 1
         && !password.contains(' ');
     (whole && !password.is_empty() && !looks::stands_in(password)).then_some(from + at + 1)
@@ -156,9 +177,67 @@ fn url_end(c: &[char], from: usize) -> usize {
     k
 }
 
+/// The password in the fields that start at `k`, as some files and codes have
+/// them.
+fn in_fields(c: &[char], k: usize) -> Option<Range<usize>> {
+    if k > 0 && !number::space(c, k - 1) {
+        return None;
+    }
+    let len = c[k..].iter().take_while(|c| **c != ' ').count();
+    let fields = &c[k..k + len];
+    let value = of_wifi_code(fields)
+        .or_else(|| of_mail_user(fields))
+        .or_else(|| of_pgpass(fields))?;
+    let text: String = fields[value.clone()].iter().collect();
+    (value.len() >= 4 && !looks::stands_in(&text)).then_some(k + value.start..k + value.end)
+}
+
+/// In the text of a Wi-Fi code: `WIFI:T:WPA;S:office;P:...;;`.
+fn of_wifi_code(c: &[char]) -> Option<Range<usize>> {
+    let start = 3 + c.windows(3).position(|w| w == [';', 'P', ':'])?;
+    let wifi = c.starts_with(&['W', 'I', 'F', 'I', ':']);
+    wifi.then(|| start..field_end(c, start, ';'))
+}
+
+/// In Dovecot's list of users: `dana:{PLAIN}...:1000:1000`.
+fn of_mail_user(c: &[char]) -> Option<Range<usize>> {
+    let user = field_end(c, 0, ':');
+    let close = field_end(c, user, '}');
+    let scheme = c.get(user + 2..close)?;
+    let of_user = |c: &char| c.is_ascii_alphanumeric() || "._%+-@".contains(*c);
+    let of_scheme = |c: &char| c.is_ascii_uppercase() || *c == '-';
+    let named = scheme.len() >= 4 && scheme.iter().all(of_scheme) && c[..user].iter().all(of_user);
+    let start = close + 1;
+    (named && c[user + 1] == '{' && close < c.len()).then(|| start..field_end(c, start, ':'))
+}
+
+/// In a line of `.pgpass`: `db.example.com:5432:billing:dana:...`.
+fn of_pgpass(c: &[char]) -> Option<Range<usize>> {
+    let host = field_end(c, 0, ':');
+    let port = field_end(c, host + 1, ':');
+    let database = field_end(c, port + 1, ':');
+    let user = field_end(c, database + 1, ':');
+    let password = c.get(user + 1..)?;
+    let any = |field: &[char]| field == ['*'];
+    let of_host = |c: &char| c.is_alphanumeric() || matches!(*c, '.' | '-' | '_' | '/');
+    let is_host = c[..host].iter().all(of_host) && c[..host].iter().any(|c| !c.is_ascii_digit());
+    let digits = &c[host + 1..port];
+    let is_port = matches!(digits.len(), 4..=5) && digits.iter().all(char::is_ascii_digit);
+    let named = database > port + 1 && user > database + 1;
+    let whole = named && !password.contains(&':');
+    ((is_host || any(&c[..host])) && (is_port || any(digits)) && whole).then(|| user + 1..c.len())
+}
+
+/// Where the field ends that starts at `from`: before the next `sign`, or
+/// with `c`.
+fn field_end(c: &[char], from: usize, sign: char) -> usize {
+    let rest = c.get(from..).unwrap_or_default();
+    from + rest.iter().position(|c| *c == sign).unwrap_or(rest.len())
+}
+
 /// The connection string whose password's name starts at `k`: pairs like
 /// `Server=db` with `;` between them.
-fn connection(c: &[char], k: usize) -> Option<std::ops::Range<usize>> {
+fn connection(c: &[char], k: usize) -> Option<Range<usize>> {
     let word = |name: &str| {
         let end = k + name.len();
         let same = c.get(k..end)?.iter().collect::<String>();
@@ -224,6 +303,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn finds_logins_at_an_address_of_numbers() {
+        for (line, login) in [
+            (
+                &["psexec", "corp/dana:hunter2@10.0.0.5"][..],
+                "dana:hunter2",
+            ),
+            (&["dana:hunter2@10.0.0.5"][..], "dana:hunter2"),
+        ] {
+            assert_eq!(url_in(line).as_deref(), Some(login), "{line:?}");
+        }
+        for line in [
+            &["scp", "a.txt", "dana@10.0.0.5:/home/dana"][..],
+            &["sip:dana@10.0.0.5"][..],
+            &["ssh", "-L", "8080:localhost:80", "dana@10.0.0.5"][..],
+        ] {
+            assert_eq!(url_in(line), None, "{line:?}");
+        }
+    }
+
     /// Built at run time, so no secret scanner takes it for a real one.
     fn postgres(password: &str) -> String {
         format!("postgres://app:{password}@10.0.0.5:5432/prod")
@@ -242,6 +341,7 @@ mod tests {
             assert_eq!(url_in(&words), Some(url.clone()), "{line}");
         }
         for url in [
+            postgres("k2h8#Qx9"),
             format!(
                 "mongodb+srv://root:{}@cluster0.qysle.mongodb.net/app",
                 "KJsK9"
@@ -303,6 +403,32 @@ mod tests {
     }
 
     #[test]
+    fn hides_passwords_in_fields() {
+        for (line, password) in [
+            (
+                "db.example.com:5432:billing:dana:Winter2026!",
+                "Winter2026!",
+            ),
+            ("*:5432:*:dana:swordfish", "swordfish"),
+            ("WIFI:T:WPA;S:office;P:Winter2026!;;", "Winter2026!"),
+            ("dana:{PLAIN}swordfish:1000:1000", "swordfish"),
+        ] {
+            assert_eq!(logins(&[line]), vec![(PASSWORD, password.into())]);
+        }
+        for line in [
+            "2001:0db8:85a3:0000:8a2e",
+            "10:4000:12:4:billing",
+            "a:80:b:c:/etc",
+            "WIFI:T:WPA;S:<name>;P:<password>;;",
+            "dana:{SHA256}",
+            "\"fd00:1234:5678::/24\".parse().unwrap();",
+            "fd00:1234::7:a2b4c6",
+        ] {
+            assert_eq!(logins(&[line]), vec![], "{line}");
+        }
+    }
+
+    #[test]
     fn hides_logins_without_the_start_of_a_url() {
         // `://` misread, and Go's way of writing one.
         assert_eq!(
@@ -324,6 +450,7 @@ mod tests {
             &["mailto:lena@example.com:"],
             &["10:42", "lena@example.com"],
             &["app:****@db.example.com:5432"],
+            &["http://localhost:3000?email=lena@example.com"],
         ] {
             assert_eq!(logins(words), vec![], "{words:?}");
         }

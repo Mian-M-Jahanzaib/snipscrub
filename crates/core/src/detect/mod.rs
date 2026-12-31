@@ -11,22 +11,30 @@
 //!
 //! One rule per file: `email`, `keys` (keys and tokens with a known format),
 //! `private_key`, `ip`, `card`, `phone`, `login` (URLs and connection
-//! strings with a password in them), `named` (secrets that only their name
-//! gives away), `table` (what a column's other cells or its header say is
-//! sensitive) and `word_list` (the user's own words). `between` reads what
-//! stands between a name and its value, `looks` judges a value by itself, and
-//! `number` reads digits.
+//! strings with a password in them), `link` (secrets in links), `named`
+//! (secrets that only their name gives away), `noted` (a user and a password
+//! noted down together), `command` (passwords given to commands and
+//! functions), `insert` (secrets in SQL), `table` (what a column's other
+//! cells or its header say is sensitive), `near` (passwords that only their
+//! looks and the rest of the line give away) and `word_list` (the user's own
+//! words). `between` reads what stands between a name and its value, `looks`
+//! judges a value by itself, and `number` reads digits.
 
 mod between;
 mod card;
 mod clean;
+mod command;
 mod email;
 mod formats;
+mod insert;
 mod ip;
 mod keys;
+mod link;
 mod login;
 mod looks;
 mod named;
+mod near;
+mod noted;
 mod number;
 mod phone;
 mod private_key;
@@ -68,6 +76,9 @@ const SAME_RUN_LETTERS: f32 = 1.6;
 const CUT_LETTERS: f32 = 0.3;
 const CUT_USUAL: f32 = 0.5;
 const USUAL_WORDS: usize = 4;
+/// The narrowest space between two words, in letter widths. What's nearer to
+/// a word is more of it.
+const SPACE: f32 = 0.35;
 /// Letters so thin that where two passes' pieces of a row meet, one may be
 /// the edge of the letter before, read again: `SG` `i.ZRr9`.
 const THIN: &[char] = &['i', 'l', '|', '1', 'I', '!'];
@@ -86,6 +97,9 @@ const RULES: &[fn(&Text) -> Vec<Match>] = &[
     phone::find,
     login::find,
     named::find,
+    noted::find,
+    command::find,
+    link::find,
 ];
 
 /// Sensitive text a rule found, and the boxes to cover.
@@ -105,24 +119,53 @@ pub struct Finding {
 pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let texts = runs(reading);
     let wraps = Wraps::new(&texts);
-    let mut hits = private_key::find(&texts);
+    let mut hits = private_key::find(&texts, &wraps);
     hits.extend(in_runs(&texts, &wraps, own_words));
     hits.extend(named::find_apart(&texts, &wraps));
+    hits.extend(insert::find(&texts));
     hits.extend(table::find(&texts, &hits));
     hits.extend(named::find_again(&texts, &wraps, &hits));
     findings(&texts, hits)
 }
 
-/// What still shows in a painted image, given its reading. The rules run as
-/// in `detect`, except those that look for a value apart from its name or
-/// its column's header: with their values painted over, the names left would
-/// each take the next text beside or below them for theirs.
-pub fn detect_left(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
+/// What still shows in an image where `hidden` is painted over, given its
+/// reading. The rules run as in `detect`, except those that look for a value
+/// apart from its name or its column's header: with their values painted
+/// over, the names left would each take the next text beside or below them
+/// for theirs. So would a name right before a painted box.
+pub fn detect_left(reading: &Reading, own_words: &WordList, hidden: &[Finding]) -> Vec<Finding> {
     let texts = runs(reading);
-    let mut hits = private_key::find(&texts);
-    hits.extend(in_runs(&texts, &Wraps::new(&texts), own_words));
-    hits.retain(|hit| !wrap::named_above(&texts, hit));
+    let wraps = Wraps::new(&texts);
+    let mut hits = private_key::find(&texts, &wraps);
+    hits.extend(in_runs(&texts, &wraps, own_words));
+    hits.retain(|hit| !wrap::named_above(&texts, hit) && !after_hidden(&texts, hit, hidden));
     findings(&texts, hits)
+}
+
+/// Whether only a name gives `hit` away, but its value was the text that's
+/// `hidden` between the two. What's left of a value starts right at the box.
+fn after_hidden(texts: &[Text], hit: &Hit, hidden: &[Finding]) -> bool {
+    let (run, chars) = &hit.parts[0];
+    let Some(rect) = texts[*run].rect(chars.clone()) else {
+        return false;
+    };
+    let letter = rect.width / chars.len() as f32;
+    let next_word = |b: &Rect| {
+        let shared = b.bottom().min(rect.bottom()) - b.y.max(rect.y);
+        let gap = rect.x - b.right();
+        shared >= 0.5 * b.height.min(rect.height) && gap > SPACE * letter && gap < 3.0 * letter
+    };
+    let mut boxes = hidden.iter().flat_map(|found| &found.rects);
+    wrap::by_name(hit.rule) && boxes.any(next_word)
+}
+
+/// What the rules find in one run of text. Where none knows a value, `near`
+/// goes by its looks.
+fn in_run(text: &Text) -> Vec<Match> {
+    let mut found: Vec<Match> = RULES.iter().flat_map(|find| find(text)).collect();
+    let more = near::find(text, &found);
+    found.extend(more);
+    found
 }
 
 /// What the rules that see one run of text at a time find, in each run and in
@@ -130,7 +173,7 @@ pub fn detect_left(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
 fn in_runs(texts: &[Text], wraps: &Wraps, own_words: &WordList) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (run, text) in texts.iter().enumerate() {
-        let found = RULES.iter().flat_map(|find| find(text));
+        let found = in_run(text).into_iter();
         let own = own_words.find(text);
         hits.extend(found.chain(own).map(|found| Hit {
             rule: found.rule,
@@ -753,8 +796,42 @@ mod tests {
                 ..Reading::default()
             };
             assert_eq!(rules(detect(&reading, &none)), vec!["email", "secret"]);
-            assert_eq!(rules(detect_left(&reading, &none)), vec!["email"]);
+            assert_eq!(rules(detect_left(&reading, &none, &[])), vec!["email"]);
         }
+    }
+
+    #[test]
+    fn the_word_after_a_painted_password_is_not_one() {
+        let line = spaced(&["zip", "-P", "swordfish", "files.zip", "a.txt"]);
+        let reading = |line: Line| Reading {
+            lines: vec![line],
+            ..Reading::default()
+        };
+        let none = WordList::default();
+        let found = detect(&reading(line.clone()), &none);
+        let texts = |found: &[Finding]| -> Vec<String> {
+            found.iter().map(|found| found.text.clone()).collect()
+        };
+        assert_eq!(texts(&found), vec!["swordfish"]);
+        // Painted over, and nothing of it left
+        let mut painted = line.clone();
+        painted.words.remove(2);
+        assert_eq!(
+            texts(&detect_left(&reading(painted), &none, &found)),
+            Vec::<String>::new()
+        );
+        // The end of it still shows.
+        let mut painted = line;
+        let rest = &mut painted.words[2];
+        rest.text = "ordfish".into();
+        rest.rect.x += 2.0 * CHAR;
+        rest.rect.width -= 2.0 * CHAR;
+        let mut short = found.clone();
+        short[0].rects[0].width = 2.0 * CHAR;
+        assert_eq!(
+            texts(&detect_left(&reading(painted), &none, &short)),
+            vec!["ordfish"]
+        );
     }
 
     #[test]

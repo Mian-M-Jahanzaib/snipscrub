@@ -265,6 +265,13 @@ fn under_headers(texts: &[Text], words: &[Place]) -> Vec<Hit> {
                 column.push((*cell).clone());
             }
         }
+        // Those wider than their header start before it and end where it does.
+        let ends = |rect: &Rect| (rect.right() - header.rect.right()).abs() <= align;
+        for cell in cells.iter().filter(|c| below(&c.rect) && ends(&c.rect)) {
+            if !column.iter().any(|c| same_row(&c.rect, &cell.rect)) {
+                column.push(cell.clone());
+            }
+        }
         column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
         // The rows go on as long as any column does: a cell of this one may
         // be empty, or a mask the OCR didn't read.
@@ -434,11 +441,13 @@ mod tests {
         );
         let of = |name: &str| -> Vec<&str> {
             let of_rule = found.iter().filter(|(rule, _)| *rule == name);
-            of_rule.map(|(_, text)| text.as_str()).collect()
+            let mut of_rule: Vec<&str> = of_rule.map(|(_, text)| text.as_str()).collect();
+            of_rule.sort();
+            of_rule
         };
         assert_eq!(
             of("password"),
-            vec!["Winter2026!", "postgres", "k2h8#Qx9", "qDsh#s-E nAcT6Lxuu!"]
+            vec!["Winter2026!", "k2h8#Qx9", "postgres", "qDsh#s-E nAcT6Lxuu!"]
         );
         assert_eq!(
             of("phone-number"),
@@ -460,7 +469,8 @@ mod tests {
             ],
             120.0,
         );
-        let found: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        let mut found: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        found.sort();
         assert_eq!(found, vec!["Winter2026!", "k2h8#Qx9"]);
     }
 
@@ -494,6 +504,37 @@ mod tests {
             let found: Vec<String> = found.map(|finding| finding.text).collect();
             assert_eq!(found, vec!["2125550142", "442079460036", "3001234568"]);
         }
+    }
+
+    #[test]
+    fn numbers_may_be_wider_than_their_header() {
+        // Both end at the same place, as in most database tools.
+        let at = |text: &str, end: f32, y: f32| {
+            let line = layout(&[text], CHAR, y);
+            shifted(line, end - CHAR * text.len() as f32)
+        };
+        let mut lines = vec![
+            layout(&["name"], CHAR, 0.0),
+            at("phone", 240.0, 0.0),
+            at("orders", 360.0, 0.0),
+        ];
+        let rows = [
+            ("aiko", "12125550142", "10217000412"),
+            ("omar", "442079460036", "30012345687"),
+        ];
+        for (n, (name, phone, orders)) in rows.iter().enumerate() {
+            let y = 20.0 * (n + 1) as f32;
+            lines.push(layout(&[name], CHAR, y));
+            lines.push(at(phone, 240.0, y));
+            lines.push(at(orders, 360.0, y));
+        }
+        let reading = Reading {
+            lines,
+            ..Reading::default()
+        };
+        let found = detect(&reading, &WordList::default()).into_iter();
+        let found: Vec<String> = found.map(|finding| finding.text).collect();
+        assert_eq!(found, vec!["12125550142", "442079460036"]);
     }
 
     #[test]

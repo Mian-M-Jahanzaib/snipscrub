@@ -45,7 +45,7 @@ pub fn clean(
     let mut findings = detect(&reader.read_again(&image, &mut notes)?, own_words);
     notes.painted = paint(&mut image, &findings);
     for _ in 0..LOOKS {
-        let left = verify::look_again(reader, &image, own_words, &mut notes)?;
+        let left = verify::look_again(reader, &image, own_words, &findings, &mut notes)?;
         if left.findings.is_empty() {
             if !verify::is_solid(&image, &notes.painted) {
                 return Err(CleanError::NotSolid);

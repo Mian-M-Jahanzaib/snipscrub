@@ -13,7 +13,8 @@ use super::{Match, SOFT, Text};
 pub(super) const WEB_TOKEN: &str = "jwt";
 /// Words before a key that the OCR reads without the space: `key issk-...`.
 const WORDS_BEFORE: &[&str] = &[
-    "is", "key", "token", "secret", "bearer", "to", "with", "use",
+    // `https://api.telegram.org/bot482913550018:AA...`
+    "bot", "is", "key", "token", "secret", "bearer", "to", "with", "use",
 ];
 
 /// Kinds of keys on a security key, as SSH names them:
@@ -170,11 +171,20 @@ fn prefix_end(text: &Text, at: usize, prefix: &str) -> Option<usize> {
 
 /// What a character may be mistaken for, lower-cased.
 pub(super) fn look_alike(c: char) -> char {
-    match c.to_ascii_lowercase() {
-        '1' | 'l' | '|' => 'i',
-        '0' => 'o',
-        '5' => 's',
+    let small = if c.is_ascii() {
+        c.to_ascii_lowercase()
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    };
+    match small {
+        '1' | 'l' | '|' | 'ł' => 'i',
+        '0' | 'ó' | 'ö' => 'o',
+        '5' | 'ş' | 'ś' => 's',
         '2' => 'z',
+        'é' => 'e',
+        'ú' | 'ü' => 'u',
+        'ć' => 'c',
+        'ñ' => 'n',
         c => c,
     }
 }
@@ -185,6 +195,11 @@ pub(super) fn is_whole_token(value: &str) -> bool {
     let parts: Vec<usize> = value.split('.').map(str::len).collect();
     let signature = |len: usize| SIGNATURES.iter().any(|known| known.abs_diff(len) <= 1);
     parts.len() == 3 && signature(parts[2])
+}
+
+/// Whether `rule` is one that knows keys by their format.
+pub(super) fn has_format(rule: &str) -> bool {
+    FORMATS.iter().any(|format| format.rule == rule)
 }
 
 /// How many characters the start of a key in `range` still lacks, if keys
@@ -286,6 +301,7 @@ mod tests {
         let cases = [
             ("aws-access-key", key("AKIA", 16)),
             ("aws-access-key", key("ASIA", 16)),
+            ("aws-access-key", key("QUtJQ", 22) + "="),
             ("github-token", key("ghp_", 36)),
             ("github-token", key("github_pat_", 82)),
             ("gitlab-token", key("glpat-", 20)),

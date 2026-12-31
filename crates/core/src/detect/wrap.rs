@@ -11,8 +11,8 @@
 
 use std::ops::Range;
 
-use super::{Hit, Match, RULES, SOFT, Text, WordList};
-use super::{card, email, ip, keys, login, looks, named, number, phone, word_list};
+use super::{Hit, Match, SOFT, Text, WordList, in_run};
+use super::{card, command, email, ip, keys, link, login, looks, named, number, phone, word_list};
 use crate::Rect;
 
 /// The next row is at most this far below, in line heights.
@@ -31,6 +31,9 @@ const ROWS_AT_EDGE: usize = 2;
 /// What's left of a value on a row by itself, after a row that surely ends at
 /// the edge, is at most this long. More could be a word.
 const SHORT: usize = 2;
+/// More of a key, where nothing shows that its row goes on, is at least this
+/// long.
+const REST: usize = 8;
 const QUOTES: &str = "\"'`";
 /// Signs that open something: a text in quotes, a call, a tag.
 const OPENING: &[char] = &['"', '\'', '`', '<', '[', '{', '('];
@@ -38,8 +41,14 @@ const OPENING: &[char] = &['"', '\'', '`', '<', '[', '{', '('];
 const BREAK_AFTER: &str = "-/?.,;&=|:";
 
 /// The rules for what can have spaces in it, or between it and its name.
-const WITH_SPACES: &[fn(&Text) -> Vec<Match>] =
-    &[card::find, phone::find, login::find, named::find];
+const WITH_SPACES: &[fn(&Text) -> Vec<Match>] = &[
+    card::find,
+    phone::find,
+    login::find,
+    named::find,
+    command::find,
+    link::find,
+];
 
 /// How a row of text goes on in another.
 #[derive(Clone, Copy)]
@@ -235,6 +244,11 @@ impl<'a> Wrapped<'a> {
         if new_line(&rest, after.copied(), url) || before.ends_with("...") {
             return false;
         }
+        // Rows are broken after a dash inside a word: `Summer-` `Breeze-41`.
+        let dash = before.strip_suffix('-');
+        if dash.is_some_and(|before| before.ends_with(char::is_alphanumeric)) {
+            return true;
+        }
         // The end of base64
         let padding = rest.trim_end_matches('=');
         if padding.len() < rest.len() && padding.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -249,7 +263,7 @@ impl<'a> Wrapped<'a> {
             return true;
         }
         let alone = after.is_none() && !rest.contains(['.', ':', '-']);
-        if alone && rest.len() <= SHORT && (row.sure || before.ends_with('-')) {
+        if alone && rest.len() <= SHORT && row.sure {
             return true;
         }
         if url {
@@ -274,7 +288,7 @@ impl<'a> Wrapped<'a> {
 pub(super) fn find(texts: &[Text], wraps: &Wraps, alone: &[Hit], own_words: &WordList) -> Vec<Hit> {
     let mut hits = Vec::new();
     for line in wraps.lines(texts) {
-        let found = RULES.iter().flat_map(|find| find(&line.text));
+        let found = in_run(&line.text).into_iter();
         let found = found.chain(own_words.find(&line.text));
         hits.extend(found.filter_map(|found| hit(&line, found, alone)));
         // The `@` may be misread on the next row.
@@ -295,6 +309,9 @@ pub(super) fn find(texts: &[Text], wraps: &Wraps, alone: &[Hit], own_words: &Wor
             let found = WITH_SPACES.iter().flat_map(|find| find(&line.text));
             let found = found.chain(own_words.find(&line.text));
             hits.extend(found.filter_map(|found| spaced_hit(&line, found, alone)));
+            if !next.inside {
+                hits.extend(rest_of_key(texts, run, next.run, alone));
+            }
         }
     }
     hits
@@ -307,7 +324,8 @@ fn hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
     let mut range = found.chars;
     let wraps = |range: &Range<usize>| line.parts(range).len() > 1;
     if by_name(rule) {
-        let named = named::has_name(&line.text.chars, range.start);
+        let named = named::has_name(&line.text.chars, range.start)
+            || command::gives(&line.text, range.start);
         let first = line.first(&range);
         let signs = first.ends_with(':') || !first.contains(char::is_alphanumeric);
         if wraps(&range) && signs {
@@ -363,8 +381,36 @@ fn spaced_hit(line: &Wrapped, found: Match, alone: &[Hit]) -> Option<Hit> {
     one.then(|| line.hit(rule, &range))
 }
 
+/// More of the key that ends the row `run`, alone in the `next` one: the row
+/// was broken after a dash that the OCR lost.
+fn rest_of_key(texts: &[Text], run: usize, next: usize, alone: &[Hit]) -> Option<Hit> {
+    let end = texts[run].chars.len();
+    let key = alone.iter().find(|hit| {
+        let ends = hit
+            .parts
+            .last()
+            .is_some_and(|(r, c)| *r == run && c.end == end);
+        ends && keys::has_format(hit.rule)
+    })?;
+    let c = &texts[next].chars;
+    let rest = texts[next].string(0..c.len());
+    let has = |f: fn(char) -> bool| rest.contains(f);
+    let mixed = has(|c| c.is_ascii_digit())
+        && has(|c| c.is_ascii_lowercase())
+        && has(|c| c.is_ascii_uppercase());
+    // `NPM_TOKEN=npm_...` is a line of its own, and so is another key.
+    let of_key = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let known = alone.iter().flat_map(|hit| &hit.parts);
+    let one = c.iter().all(of_key) && !known.into_iter().any(|(run, _)| *run == next);
+    (one && mixed && rest.len() >= REST && looks::no_words(&rest)).then(|| Hit {
+        rule: key.rule,
+        parts: vec![(next, 0..c.len())],
+        boxes: None,
+    })
+}
+
 /// Whether what `rule` finds is a secret that only its name gives away.
-fn by_name(rule: &str) -> bool {
+pub(super) fn by_name(rule: &str) -> bool {
     [named::PASSWORD, named::SECRET, named::SESSION].contains(&rule)
 }
 
@@ -401,8 +447,14 @@ fn one_value(line: &Wrapped, range: &Range<usize>, rule: &str, alone: &[Hit]) ->
     let apart = range.start == 0 || number::space(c, range.start - 1);
     let other = of_words(&start) && !row.sure || start.chars().all(|c| c.is_ascii_digit());
     let two = apart && other && line.has(rule, &rest, alone);
+    // `192.0.2.1` `0 user=lena`, `"+1415555013` `2"`
+    let last = row.sure && end.len() <= SHORT && end.chars().all(|c| c.is_ascii_digit());
+    let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
+    let quoted = range.start > 0 && quote(range.start - 1) && quote(range.end);
     match rule {
-        phone::RULE | card::RULE => !whole && in_text(c, range),
+        phone::RULE | card::RULE if quoted => !whole || last,
+        phone::RULE | card::RULE => (!whole || last) && in_text(c, range),
+        ip::RULE if whole && last => true,
         // `2001:db8::8a` `2e:370:7334`, but not `2001:db8::8a` `12:41:03`
         ip::RULE if whole => {
             end.starts_with(':') || end.contains(':') && end.contains(char::is_alphabetic)
@@ -441,8 +493,12 @@ fn of_words(text: &str) -> bool {
     let digits = |part: &str| part.chars().filter(char::is_ascii_digit).count();
     let is_name = |part: &str| looks::in_words(part) + digits(part) == part.len();
     let mut parts = text.split(|c: char| !c.is_alphanumeric());
+    // `Nxk` in a key is no word.
+    let vowel = |c: char| "aeiouyAEIOUY".contains(c);
+    let words = looks::words_in(text).into_iter();
+    let words = words.filter(|word| word.contains(vowel));
     parts.all(|part| looks::is_word(part) || is_name(part))
-        || 5 * looks::in_words(text) >= 3 * text.len()
+        || 5 * words.map(str::len).sum::<usize>() >= 3 * text.len()
 }
 
 /// Whether `text` starts like a new line (see `new_line`).
@@ -761,6 +817,39 @@ mod tests {
     }
 
     #[test]
+    fn a_dash_at_the_end_of_a_row_is_inside_a_word() {
+        let lines = rows(&["server 192.0.2.30 user root pass Summer-", "Breeze-41"]);
+        assert_eq!(found(lines), vec!["192.0.2.30", "Summer-\nBreeze-41"]);
+        // The OCR lost it, and only a longer row shows where the edge is.
+        let first = key("sk-proj-", 30);
+        let lines = |rest| rows(&["# a row that is much longer than the others", &first, rest]);
+        let both = [&*first, "b2H1oCRMDOn8alM0s"];
+        assert_eq!(found(lines(both[1])), both);
+        for rest in ["production", "Release42Notes", "2026-04-07T08:12:55Z"] {
+            assert_eq!(found(lines(rest)), vec![first.clone()]);
+        }
+        let public = key("STRIPE_PUBLISHABLE_KEY=pk_live_", 24);
+        assert_eq!(found(lines(&public)), vec![first.clone()]);
+        let other = key("glpat-", 20);
+        assert_eq!(found(lines(&other)), vec![first.clone(), other]);
+    }
+
+    #[test]
+    fn the_last_digits_are_found_where_rows_are_full() {
+        for (before, value, after) in [
+            ("ip=", "192.0.2.10", " user=lena"),
+            ("{\"phone\":\"", "+14155550128", "\",\"plan\":\"team\"}"),
+        ] {
+            let line = format!("{before}{value}{after}");
+            let columns = before.len() + value.len() - 1;
+            let full = "=".repeat(columns);
+            let found = found(terminal(columns, &[&full, &full, &line]));
+            let (first, last) = value.split_at(value.len() - 1);
+            assert_eq!(found, vec![format!("{first}\n{last}")]);
+        }
+    }
+
+    #[test]
     fn each_of_two_values_goes_on() {
         let (a, b) = (key("", 40), "9c1185a5c5e9fc54612808977ee8f548b2258d31");
         let columns = 45;
@@ -834,6 +923,7 @@ mod tests {
             (vec![&env, "production settings end here"], vec![&secret]),
             (vec![&env, "#[cfg(windows)]"], vec![&secret]),
             (vec![&env, "ApiClient/11.42.3"], vec![&secret]),
+            (vec!["ip=192.0.2.1", "0 errors"], vec!["192.0.2.1"]),
             // Two addresses, one below the other
             (
                 vec!["lena@example.com", "max@example.org"],

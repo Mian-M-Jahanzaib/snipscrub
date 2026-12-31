@@ -18,16 +18,18 @@ pub struct Left {
     pub unreadable: Vec<Rect>,
 }
 
-/// Reads the painted `image` again and returns what's left in it.
+/// Reads the painted `image` again and returns what's left in it, besides
+/// what's `hidden` already.
 pub fn look_again(
     reader: &Reader,
     image: &RgbaImage,
     own_words: &WordList,
+    hidden: &[Finding],
     notes: &mut Notes,
 ) -> Result<Left, ReadError> {
     let reading = reader.read_again(image, notes)?;
     Ok(Left {
-        findings: detect_left(&reading, own_words),
+        findings: detect_left(&reading, own_words, hidden),
         unreadable: reading.unreadable,
     })
 }
