@@ -11,6 +11,7 @@ using System.Text;
 public static class Native {
     delegate bool EnumProc(IntPtr window, IntPtr extra);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct IconId { public uint Size; public IntPtr Window; public uint Id; public Guid Guid; }
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr extra);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
@@ -25,6 +26,8 @@ public static class Native {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint which);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -69,11 +72,17 @@ public static class Native {
         return SHGetKnownFolderPath(new Guid("b7bede81-df94-4682-a7d8-57a52620b86f"), 0x8000 /* create it */, IntPtr.Zero);
     }
 
-    public static void Click(double x, double y) {
+    // Clicks with the mouse, but only if a window of this process is there. Anything else
+    // isn't the check's: a click into a console window, for one, stops what runs in it.
+    public static bool Click(uint process, double x, double y) {
         SetThreadDpiAwarenessContext(new IntPtr(-4)); // counts in the screen's own pixels
-        SetCursorPos((int)x, (int)y);
+        var point = new Point { X = (int)x, Y = (int)y };
+        uint owner; GetWindowThreadProcessId(GetAncestor(WindowFromPoint(point), 2 /* root */), out owner);
+        if (owner != process) return false;
+        SetCursorPos(point.X, point.Y);
         mouse_event(2 /* down */, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4 /* up */, 0, 0, 0, UIntPtr.Zero);
+        return true;
     }
 
     // Presses keys together.

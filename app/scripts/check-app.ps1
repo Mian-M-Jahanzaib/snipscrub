@@ -82,12 +82,18 @@ function Get-Saved($file) {
     try { $content = [IO.File]::ReadAllBytes($file) } catch { return }
     Get-Pixels ([Drawing.Image]::FromStream([IO.MemoryStream]::new($content)))
 }
-function Click-On($found) {
-    $place = $found.Current.BoundingRectangle
-    [Native]::Click($place.X + $place.Width / 2, $place.Y + $place.Height / 2)
+# Clicks with the mouse on what `$find` finds, once it's there and nothing covers it.
+function Click-On([scriptblock]$find) {
+    $clicked = Wait-Until {
+        $found = & $find
+        if (-not $found) { return }
+        $place = $found.Current.BoundingRectangle
+        [Native]::Click($app.Id, $place.X + $place.Width / 2, $place.Y + $place.Height / 2)
+    } 20
+    if (-not $clicked) { throw "Nothing to click on, or something covers it: $find" }
 }
 function Click-Notice($button) {
-    Click-On (Wait-Until { Get-Notice | ForEach-Object { Find-Text $_ "^$button$" } } 20)
+    Click-On { Get-Notice | ForEach-Object { Find-Text $_ "^$button$" } }
 }
 function Test-Copying {
     $picture = New-Picture ('kettle' + '-4711-' + 'Zephyr')
@@ -125,7 +131,7 @@ function Test-Example {
     $window = Wait-Until { Get-AppWindow } 20
     # With the mouse: once a button is pressed the way a screen reader does it, the web
     # view's engine loses the focus when the window closes.
-    Click-On (Wait-Until { Find-Text $window '^Try it with an example$' 'Button' } 20)
+    Click-On { Find-Text $window '^Try it with an example$' 'Button' }
     Assert-That (Wait-Until { Find-Text $window '^5 things are hidden$' } 20) 'the example has five things to hide'
     Assert-That (-not (Get-Notice)) 'the window says so, and no notice'
     $example = Get-Saved (Join-Path $PSScriptRoot '..\src-tauri\example.png')
