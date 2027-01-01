@@ -18,9 +18,10 @@ use super::{Match, SOFT, Text};
 /// are one by themselves.
 #[rustfmt::skip]
 const PASSWORDS: &[&str] = &[
-    "adgangskode", "contrasen", "haslo", "hasło", "heslo", "jelszo", "jelszó", "kennwort",
-    "losenord", "parola", "passcode", "passord", "passphrase", "passw", "pwd", "salasana", "senha",
-    "sifre", "wachtwoord", "şifre", "пароль", "パスワード", "密码", "密碼", "비밀번호",
+    "adgangskode", "contrasen", "geslo", "haslo", "hasło", "heslo", "jelszo", "jelszó", "kennwort",
+    "losenord", "lozinka", "parola", "passcode", "passord", "passphrase", "passw", "pwd",
+    "salasana", "senha", "sifre", "wachtwoord", "şifre", "κωδικός", "лозинка", "парола", "пароль",
+    "パスワード", "密码", "密碼", "비밀번호",
 ];
 const SHORT_PASSWORDS: &[&str] = &["clave", "mdp", "pass", "passe", "psk", "pw"];
 /// The same for what speaks of a login or a secret.
@@ -264,7 +265,7 @@ fn after_name(c: &[char], part: Range<usize>) -> Range<usize> {
     loop {
         let name = c[start..end].iter().take_while(of_name).count();
         let sign = start + name;
-        if sign + SHORTEST >= end || !":=,：".contains(c[sign]) {
+        if sign + SHORTEST >= end || !":=,".contains(c[sign]) {
             break;
         }
         start = sign + 1;
