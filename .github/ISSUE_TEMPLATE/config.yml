@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/Mian-M-Jahanzaib/snipscrub/security/advisories/new
+    about: Covered text that can be read again, or an original that went somewhere it shouldn't. Only the makers see this one.

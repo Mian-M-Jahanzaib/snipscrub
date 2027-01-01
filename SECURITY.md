@@ -1,10 +1,11 @@
 # Security
 
-SnipScrub exists to stop leaks, so a leak caused by SnipScrub is the most serious bug it can have. That includes:
+SnipScrub exists to stop leaks, so a leak that it causes is the most serious bug it can have:
 
-- something it should have covered but didn't, in a case it claims to handle
 - covered text that can still be read or recovered from the output image
 - the original, unredacted image being saved, cached or sent anywhere
+
+If it only missed something, that's a mistake we want to hear about too, but not a secret one: see [Report a mistake](docs/report-a-mistake.md).
 
 ## Reporting
 

@@ -10,7 +10,8 @@ A Windows tray app that hides secrets and personal info in screenshots before yo
 | `crates/cli/` | the `snipscrub` command-line tool, a thin layer over core |
 | `app/` | the tray app, in Tauri: Rust in `app/src-tauri/`, its window's page in React |
 | `eval/` | accuracy checks against labeled screenshots |
-| `.github/` | the checks GitHub runs on every push to `main` and every pull request |
+| `.github/` | the checks GitHub runs on every push to `main` and every pull request, and the form for mistakes |
+| `README.md` | for people who use the app, and for nobody else: how to build it is in `CONTRIBUTING.md` |
 | `docs/plan.md` | milestones and what's next |
 | `docs/decisions/` | one numbered file per decision (a shelf) |
 | `_templates/` | blank starters: new shelf items are copies, not blank pages |

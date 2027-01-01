@@ -7,7 +7,8 @@ One job: hold the project's plan and the reasons behind its choices.
 | Path | What it is |
 |---|---|
 | `plan.md` | milestones in order, each with a status line and its open items |
-| `pictures/` | the README's pictures: what's in them is made up, but the notice, the window and the covered screenshot are the real app's |
+| `report-a-mistake.md` | for people who use the app: how to say what it missed without sending anything real |
+| `pictures/` | the README's pictures: what's in them is made up, but the notice, the window and the covered screenshot are the real app's. Windows' warning is drawn |
 | `decisions/` | a shelf: one file per decision, numbered `NNNN-slug.md`, each a copy of `../_templates/decision.md` |
 
 ## Rules

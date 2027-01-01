@@ -1,0 +1,48 @@
+name: SnipScrub made a mistake
+description: It missed something private, or covered something harmless.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! **Everybody can read this, so please only use made-up values.** [This page](https://github.com/Mian-M-Jahanzaib/snipscrub/blob/main/docs/report-a-mistake.md) shows how.
+  - type: dropdown
+    id: what
+    attributes:
+      label: What went wrong?
+      options:
+        - It missed something private
+        - It covered only a part of something private
+        - It covered something harmless
+    validations:
+      required: true
+  - type: input
+    id: kind
+    attributes:
+      label: What kind of thing was it?
+      placeholder: "a phone number, a password in a table, the key of a website, ..."
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: An example with made-up values
+      description: Drag a screenshot of it in here, and write the text down the way it is on the screen.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Which app was it in?
+      placeholder: "Notepad, a browser, Windows Terminal, ... Was it light or dark?"
+  - type: input
+    id: version
+    attributes:
+      label: Which version of SnipScrub do you have?
+      description: It's at the bottom of its settings.
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you send it
+      options:
+        - label: Nothing in here is real, in the text and in the picture. No password, no key, no name, no number.
+          required: true
