@@ -87,10 +87,12 @@ status: in progress
 
 - [x] Start with Windows, with a switch for it in the settings ([0035](decisions/0035-it-starts-with-windows.md))
 - [x] The first start opens the window, which says that SnipScrub is on ([0035](decisions/0035-it-starts-with-windows.md))
-- [ ] Installer, plus an application for free open-source code signing (SignPath Foundation)
-- [ ] Ship Microsoft's `onnxruntime.dll` next to the program, with its MIT license in the notices ([0009](decisions/0009-line-model-for-code-text.md))
+- [x] Installer, with Microsoft's `onnxruntime.dll` next to the program and the licenses of everything in it ([0036](decisions/0036-one-installer-with-everything-in-it.md))
+- [x] Package for the Microsoft Store ([0037](decisions/0037-a-package-for-the-microsoft-store.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)
 - [ ] Release on GitHub, then winget
+- [ ] Application for free open-source code signing (SignPath Foundation), which asks for a release first
+- [ ] Microsoft Store: an account, the app's page there, and the first version
 - [ ] Launch posts
 
 Check: a fresh Windows PC installs it and the demo works without reading any docs.

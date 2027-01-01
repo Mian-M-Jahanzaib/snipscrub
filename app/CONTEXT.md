@@ -6,7 +6,7 @@ One job: run SnipScrub in the notification area, where it swaps every screenshot
 
 - The pictures somebody copies to the clipboard, and new ones in Windows' Screenshots folder. They go through the pipeline in [crates/core](../crates/core/CONTEXT.md).
 - `onnxruntime.dll` next to the built app, as for the read step: see [crates/core/CONTEXT.md](../crates/core/CONTEXT.md). Without it the app doesn't start, and says so.
-- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed), [0027](../docs/decisions/0027-the-notice-is-a-window-of-its-own.md) (what the notice says, and why it's not one of Windows' own), [0028](../docs/decisions/0028-saved-screenshots-are-checked-too.md) (what happens to a screenshot that's only saved), [0029](../docs/decisions/0029-other-programs-finish-copying-first.md) (how the app and a program that copies stay out of each other's way), [0032](../docs/decisions/0032-a-saved-screenshot-shows-what-the-clipboard-shows.md) (what happens to the file of a screenshot), [0033](../docs/decisions/0033-each-of-the-users-words-has-a-field.md) (how the user's own words are typed), [0035](../docs/decisions/0035-it-starts-with-windows.md) (when it starts, and what the first start shows).
+- Reference: [docs/decisions/0001](../docs/decisions/0001-tauri-and-rust.md) (why Tauri and Rust), [0007](../docs/decisions/0007-no-network-access.md) (why nothing here connects to a network), [0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md) (what the window may load and store), [0021](../docs/decisions/0021-copied-pictures-are-swapped.md) (what happens to a copied picture), [0022](../docs/decisions/0022-the-window-only-gets-painted-pixels.md) (what the window gets, and where pictures are saved), [0023](../docs/decisions/0023-settings-are-a-file-on-this-pc.md) (where the settings are, and what "Ask me first" does), [0024](../docs/decisions/0024-the-window-says-where-else-the-original-is.md) (what it says about other copies of the original), [0025](../docs/decisions/0025-a-quick-paste-waits-for-the-clean-picture.md) (what a paste gives before the clean picture is ready), [0026](../docs/decisions/0026-pictures-are-checked-at-full-speed.md) (why a check asks for full speed), [0027](../docs/decisions/0027-the-notice-is-a-window-of-its-own.md) (what the notice says, and why it's not one of Windows' own), [0028](../docs/decisions/0028-saved-screenshots-are-checked-too.md) (what happens to a screenshot that's only saved), [0029](../docs/decisions/0029-other-programs-finish-copying-first.md) (how the app and a program that copies stay out of each other's way), [0032](../docs/decisions/0032-a-saved-screenshot-shows-what-the-clipboard-shows.md) (what happens to the file of a screenshot), [0033](../docs/decisions/0033-each-of-the-users-words-has-a-field.md) (how the user's own words are typed), [0035](../docs/decisions/0035-it-starts-with-windows.md) (when it starts, and what the first start shows), [0036](../docs/decisions/0036-one-installer-with-everything-in-it.md) (what the installer does), [0037](../docs/decisions/0037-a-package-for-the-microsoft-store.md) (what the package for the Store is).
 
 Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist/`, `src-tauri/gen/`, `src-tauri/permissions/`.
 
@@ -37,6 +37,9 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/only_copy.rs` | makes sure that only one copy of the app runs |
 | `src-tauri/src/apart.rs` | for tests only: runs one on a clipboard of its own |
 | `src-tauri/tauri.conf.json` | the app's name and id, where the page is, and the content-security policy |
+| `src-tauri/installer.conf.json` | what goes into the installer |
+| `src-tauri/installer.nsh` | what it does beyond what Tauri's installers do |
+| `store/AppxManifest.xml` | what the package for the Microsoft Store says about the app |
 | `src-tauri/capabilities/` | which commands a page may call: `main.json` for the window, `notice.json` for the notice |
 | `src/main.tsx` | shows one of the two pages, both in React |
 | `src/App.tsx` | the window's page: shows the last picture, and new ones as they come |
@@ -48,8 +51,14 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src/Notice.tsx` | the notice's page |
 | `src/geometry.ts` | works out what's where in a picture; `test/` checks it |
 | `src/api.ts` | calls the commands in `review.rs`, `settings.rs`, `autostart.rs`, `tray.rs` and `notice.rs` |
-| `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`) |
+| `scripts/make-icons.mjs` | draws the placeholder icon into `src-tauri/icons/` (`npm run icons`), and the Store's pictures of it |
+| `scripts/licenses.mjs` | collects the licenses of all libraries in the app (`npm run licenses`) |
+| `licenses/` | the license texts that libraries leave out of their packages |
 | `scripts/check-app.ps1` | drives the built app through its icon, its menu and the notice, and watches for network connections (`npm run check`) |
+| `scripts/check-installer.ps1` | installs the app, checks it, updates it and removes it, on a PC where nobody uses it (`npm run check-installer`) |
+| `scripts/make-package.ps1` | makes the package for the Microsoft Store (`npm run package`) |
+| `scripts/check-package.ps1` | the same as `check-installer.ps1` for that package (`npm run check-package`) |
+| `scripts/testing.ps1`, `scripts/windows-sdk.ps1` | what several of them need |
 
 What happens in the app:
 
@@ -75,13 +84,15 @@ npm run tauri build
 
 `dev` runs a debug build that takes the page from a server on this PC (`localhost:1420`) and reloads it as you edit `src/`. `build` puts the page inside the program and writes `target\release\snipscrub-app.exe` in the repo's root folder.
 
+`npm run installer` makes an installer of that, in `target\release\bundle\nsis`. It needs `onnxruntime.dll`, `LICENSE` and `ThirdPartyNotices.txt` from the ONNX Runtime ZIP in `target\onnxruntime`. The first time, Tauri downloads NSIS, into `target\.tauri`. After that, `npm run package` makes the package for the Microsoft Store, in `target\store`, with the tools of the Windows SDK.
+
 Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-p snipscrub-app`), Cargo makes a build that still looks for the page on that server, so only use it to check that the code compiles.
 
 ## Outputs
 
 - The Screenshots folder: clean pictures in place of the ones Windows saved there, with these in the folder `Originals` or in the Recycle Bin.
 - `Pictures\SnipScrub`: pictures the user saves that have no file there. An original never gets there.
-- `target\release\snipscrub-app.exe`. There's no installer yet (M4), and `bundle` is off in `tauri.conf.json`: Tauri downloads its installer tools the first time it makes one.
+- `target\release\snipscrub-app.exe`, and its installer in `target\release\bundle\nsis`.
 - On the user's PC, in `%LOCALAPPDATA%\io.github.mian-m-jahanzaib.snipscrub`: `settings.json`, and the web view engine's folder. If Windows starts the app, also a value called `SnipScrub` in the registry key `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Nothing the window shows is saved there ([0011](../docs/decisions/0011-the-window-is-local-and-leaves-nothing-behind.md)).
 
 ## Adding to it

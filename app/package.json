@@ -9,7 +9,12 @@
     "build": "tsc && vite build",
     "test": "node --test",
     "tauri": "tauri",
+    "licenses": "node scripts/licenses.mjs",
+    "installer": "npm run licenses && tauri build --config src-tauri/installer.conf.json",
+    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-package.ps1",
     "check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-app.ps1",
+    "check-installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-installer.ps1",
+    "check-package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-package.ps1",
     "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {

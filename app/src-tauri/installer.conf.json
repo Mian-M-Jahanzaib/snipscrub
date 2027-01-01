@@ -1,0 +1,27 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "useLocalToolsDir": true,
+    "publisher": "Mian M. Jahanzaib",
+    "copyright": "Copyright 2026 Mian M. Jahanzaib",
+    "homepage": "https://github.com/Mian-M-Jahanzaib/snipscrub",
+    "resources": {
+      "../../target/onnxruntime/onnxruntime.dll": "onnxruntime.dll",
+      "../../LICENSE": "licenses/SnipScrub.txt",
+      "../../NOTICE": "licenses/SnipScrub (notice).txt",
+      "../../target/licenses.txt": "licenses/Libraries.txt",
+      "../../target/onnxruntime/LICENSE": "licenses/ONNX Runtime.txt",
+      "../../target/onnxruntime/ThirdPartyNotices.txt": "licenses/ONNX Runtime (libraries).txt"
+    },
+    "windows": {
+      "bundleVCRuntime": true,
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "installer.nsh"
+      }
+    }
+  }
+}

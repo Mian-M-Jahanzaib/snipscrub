@@ -1,11 +1,14 @@
 // Draws SnipScrub's placeholder icon and writes the files Tauri needs into
-// src-tauri/icons: three PNGs and an ICO. Run it with `npm run icons`.
+// src-tauri/icons: three PNGs and an ICO. Run it with `npm run icons`. With a folder's
+// name, it writes the pictures of the Store's package there instead.
 //
 // The design sits on a 16 x 16 grid, so sizes that are multiples of 16 get
 // sharp edges: a blue tile with two white lines of "text" and a solid dark
 // bar where a third line was covered.
 
 import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 
 const TILE = [37, 99, 235];
@@ -31,18 +34,19 @@ function covers(shape, x, y) {
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
 }
 
-/** Returns size x size RGBA pixels, top row first. */
-function draw(size) {
+/** Returns size x size RGBA pixels, top row first. The icon takes `share` of the width. */
+function draw(size, share = 1) {
   const pixels = Buffer.alloc(size * size * 4);
-  const unit = 16 / size;
+  const unit = 16 / size / share;
+  const edge = 8 - 8 / share;
   for (let row = 0; row < size; row++) {
     for (let col = 0; col < size; col++) {
       const sum = [0, 0, 0];
       let hits = 0;
       for (let sy = 0; sy < SAMPLES; sy++) {
         for (let sx = 0; sx < SAMPLES; sx++) {
-          const x = (col + (sx + 0.5) / SAMPLES) * unit;
-          const y = (row + (sy + 0.5) / SAMPLES) * unit;
+          const x = edge + (col + (sx + 0.5) / SAMPLES) * unit;
+          const y = edge + (row + (sy + 0.5) / SAMPLES) * unit;
           const shape = SHAPES.findLast((s) => covers(s, x, y));
           if (!shape) continue;
           shape.color.forEach((c, i) => (sum[i] += c));
@@ -137,15 +141,29 @@ function ico(sizes) {
   return Buffer.concat([header, ...entries, ...images.map((image) => image.data)]);
 }
 
-const out = new URL("../src-tauri/icons/", import.meta.url);
+const forStore = process.argv[2];
+const out = forStore ?? fileURLToPath(new URL("../src-tauri/icons", import.meta.url));
 mkdirSync(out, { recursive: true });
-for (const [name, size] of [
-  ["32x32.png", 32],
-  ["128x128.png", 128],
-  ["128x128@2x.png", 256],
-]) {
-  writeFileSync(new URL(name, out), png(size, draw(size)));
+const write = (name, size, share) => writeFileSync(join(out, name), png(size, draw(size, share)));
+if (forStore) {
+  for (const scale of [100, 125, 150, 200, 400]) {
+    const scaled = (size) => Math.round((size * scale) / 100);
+    write(`StoreLogo.scale-${scale}.png`, scaled(50));
+    write(`Square44x44Logo.scale-${scale}.png`, scaled(44));
+    // A tile of the Start menu in Windows 10, with room around the icon
+    write(`Square150x150Logo.scale-${scale}.png`, scaled(150), 0.5);
+  }
+  // For the taskbar and lists, also without a colored square behind them
+  for (const size of [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]) {
+    for (const form of ["", "_altform-unplated", "_altform-lightunplated"]) {
+      write(`Square44x44Logo.targetsize-${size}${form}.png`, size);
+    }
+  }
+} else {
+  write("32x32.png", 32);
+  write("128x128.png", 128);
+  write("128x128@2x.png", 256);
+  // 16 to 64 cover the tray, title bar and taskbar at 100% to 200% scaling.
+  writeFileSync(join(out, "icon.ico"), ico([16, 20, 24, 32, 40, 48, 64, 256]));
 }
-// 16 to 64 cover the tray, title bar and taskbar at 100% to 200% scaling.
-writeFileSync(new URL("icon.ico", out), ico([16, 20, 24, 32, 40, 48, 64, 256]));
-console.log("wrote src-tauri/icons");
+console.log(`wrote ${out}`);

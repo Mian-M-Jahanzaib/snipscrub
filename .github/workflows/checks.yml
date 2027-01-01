@@ -58,8 +58,8 @@ jobs:
           SNIPSCRUB_ONNXRUNTIME: ${{ github.workspace }}\target\release\onnxruntime.dll
         run: cargo test --workspace --locked -- --include-ignored
 
-  # The finished app on the runner's desktop: its icon, its windows, and what becomes of
-  # screenshots that are copied or saved.
+  # The finished app on the runner's desktop, installed the way people do it: its icon, its
+  # windows, and what becomes of screenshots that are copied or saved.
   tray-app:
     name: Tray app
     runs-on: windows-latest
@@ -77,14 +77,38 @@ jobs:
           rustup default "$RUST"
       - name: Fetch ONNX Runtime
         run: bash .github/onnxruntime.sh
-      - name: Build
+      - name: Build the installer
         working-directory: app
         run: |
           npm ci --ignore-scripts
-          npm run tauri build
-      - name: Check
+          npm run installer
+      - name: Install the app, and check it
         working-directory: app
-        run: npm run check -- -All
+        run: npm run check-installer
+      - name: Keep the installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/release/bundle/nsis/*-setup.exe
+          archive: false
+          if-no-files-found: error
+      - name: Make the package for the Store
+        working-directory: app
+        run: npm run package
+      - name: Install that, and check the app again
+        working-directory: app
+        run: npm run check-package
+      - name: Keep the package
+        uses: actions/upload-artifact@v7
+        with:
+          path: target/store/*_x64.msix
+          archive: false
+          if-no-files-found: error
+      - name: Keep pictures of the installer
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures
+          path: target/pictures/
 
   oldest-rust:
     name: Oldest Rust
