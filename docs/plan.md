@@ -96,7 +96,7 @@ status: in progress
 - [x] Bank account numbers, recovery keys of encrypted drives and codes for signing in are hidden too ([0042](decisions/0042-account-numbers-and-codes-are-hidden-too.md)), and ID numbers of three countries ([0043](decisions/0043-id-numbers-with-a-shape-of-their-own.md))
 - [x] A logo that says what the app does
 - [x] Newer versions without going online ([0044](decisions/0044-newer-versions-come-from-the-store.md)), and a guide to report mistakes ([report-a-mistake.md](report-a-mistake.md))
-- [x] Release on GitHub: [0.1.0](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.0)
+- [x] Release on GitHub: [0.1.0](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.0), [0.1.1](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.1)
 - [ ] winget
 - [ ] Application for free open-source code signing (SignPath Foundation), which asks for a release first
 - [ ] Microsoft Store: the name is reserved, and GitHub makes the package with it. Left are the app's page there and the first version
