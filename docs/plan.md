@@ -32,7 +32,7 @@ status: done
 - [x] Verify: read the output again and confirm nothing covered is readable ([0015](decisions/0015-look-again-until-nothing-shows.md))
 - [x] `snipscrub clean` (`scan` came with the first rules)
 - [x] Eval reports detection accuracy and false alarms (`snipscrub-eval detect`), and false alarms in plain text (`text`, [0017](decisions/0017-test-rules-on-what-they-werent-made-for.md))
-- [x] CI on GitHub Actions (`.github/`): tests, clippy, and a check that no networking library is in the build ([0007](decisions/0007-no-network-access.md)); since M3 also the finished app on a real desktop
+- [x] CI on GitHub Actions (`.github/`): tests, clippy, and a check that no networking library is in the build ([0007](decisions/0007-no-network-access.md)); since M3 also the finished app on a real desktop, and since M4 the installer on Windows 10
 
 Check: eval numbers meet the bar set in M1, and CI is green.
 
@@ -90,6 +90,7 @@ status: in progress
 - [x] An example to try in that window ([0038](decisions/0038-the-first-window-has-an-example.md))
 - [x] Installer, with Microsoft's `onnxruntime.dll` next to the program and the licenses of everything in it ([0036](decisions/0036-one-installer-with-everything-in-it.md))
 - [x] Package for the Microsoft Store ([0037](decisions/0037-a-package-for-the-microsoft-store.md))
+- [x] Tried on other kinds of Windows: Windows 10, ARM processors ([0039](decisions/0039-an-installer-waits-for-the-files.md)), and eight languages ([0040](decisions/0040-letters-that-look-latin-count-as-latin.md))
 - [x] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)
 - [ ] Release on GitHub, then winget
 - [ ] Application for free open-source code signing (SignPath Foundation), which asks for a release first

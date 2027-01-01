@@ -301,6 +301,7 @@ impl<'a> Text<'a> {
                 before = Some((word, p));
             }
         }
+        clean::latin(&mut text.chars);
         text
     }
 
@@ -873,6 +874,27 @@ mod tests {
             text_of(&spaced(&["granite—systems", "2Ø26"])),
             "granite-systems 2026"
         );
+    }
+
+    #[test]
+    fn finds_what_windows_reads_in_other_languages() {
+        for (words, value) in [
+            // Chinese, where each sign is a word of its own
+            ("from 192 ． 168 ． 20 ． 158", "192 . 168 . 20 . 158"),
+            ("call + 1 一 303 一 555 一 0154", "1 - 303 - 555 - 0154"),
+            // Russian and Greek
+            ("write to dana@ехатрlе.сот", "dana@example.com"),
+            ("ping 2Θ3.Θ.113.68", "203.0.113.68"),
+        ] {
+            let words: Vec<&str> = words.split(' ').collect();
+            let reading = Reading {
+                lines: vec![spaced(&words)],
+                ..Reading::default()
+            };
+            let found = detect(&reading, &WordList::default());
+            let found: Vec<String> = found.into_iter().map(|found| found.text).collect();
+            assert_eq!(found, vec![value], "{words:?}");
+        }
     }
 
     #[test]

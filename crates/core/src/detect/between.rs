@@ -308,7 +308,7 @@ pub(super) fn after_signs(c: &[char], k: usize) -> (usize, Sign, bool) {
         let quote = |k: usize| c.get(k).is_some_and(|c| QUOTES.contains(*c));
         let in_word = |k: usize| c.get(k).is_some_and(|c| c.is_alphanumeric());
         match ch {
-            ':' | '=' | '：' => (set, quoted) = (true, false),
+            ':' | '=' => (set, quoted) = (true, false),
             '!' if !set && c.get(end + 1) == Some(&'=') => {}
             '>' if set => {}
             ' ' | SOFT | '•' => {}

@@ -61,9 +61,10 @@ pub(super) fn could_be(value: &str) -> bool {
 }
 
 /// Whether an address that starts with `first` says nothing about anyone:
-/// this PC's own, `0.0.0.0` and netmasks. `283` is 203 misread (see `value`).
+/// this PC's own, `0.0.0.0` and netmasks. `283` and `293` are 203 misread (see
+/// `value`).
 fn for_nobody(first: u32) -> bool {
-    matches!(first, 0 | 127 | 224..) && !matches!(first, 260..=269 | 280..=289)
+    matches!(first, 0 | 127 | 224..) && !matches!(first, 260..=269 | 280..=299)
 }
 
 /// Where an IPv4 address starting at `at` ends, if one does.
@@ -165,7 +166,7 @@ fn after_dot(c: &[char], k: usize) -> Option<usize> {
 }
 
 /// The number an address may have in one of its four places. Up to 299, as
-/// a slashed zero is also read as `6` or `8`: `2.283` for `2.203`.
+/// a slashed zero is also read as `6`, `8` or `9`: `2.283` for `2.203`.
 fn value(digits: &[u32]) -> Option<u32> {
     if !matches!(digits, [_] | [1..=9, _] | [1..=9, _, _]) {
         return None;
@@ -381,6 +382,7 @@ mod tests {
             (&["2e3.a.113.59"], "2e3.a.113.59"),
             (&["-h", "Ie", ".59.69.2U7", "-u"], "Ie .59.69.2U7"),
             (&["from", "283.8.113.194"], "283.8.113.194"),
+            (&["from", "293.e.113.125"], "293.e.113.125"),
         ] {
             assert_eq!(addresses(words), vec![read], "{words:?}");
         }

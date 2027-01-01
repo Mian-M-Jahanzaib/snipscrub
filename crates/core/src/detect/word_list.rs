@@ -2,7 +2,7 @@
 //! as whole words, and across what the OCR gets wrong in them: look-alikes,
 //! and the spaces, dashes and dots between their parts.
 
-use super::clean::clean;
+use super::clean::{clean, latin_twin};
 use super::keys::look_alike;
 use super::{Match, SOFT, Text};
 
@@ -72,12 +72,14 @@ fn is_joint(c: char) -> bool {
 /// Where `entry` ends if it starts at `at`, as whole words.
 fn entry_end(c: &[char], at: usize, entry: &[Vec<char>]) -> Option<usize> {
     let short = entry.iter().map(Vec::len).sum::<usize>() < SHORT;
-    let same = |a: char, b: char| {
-        if short {
-            a.to_lowercase().eq(b.to_lowercase())
-        } else {
-            look_alike(a) == look_alike(b) || a.to_lowercase().eq(b.to_lowercase())
-        }
+    let in_any_case = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+    let same = |want: char, read: char| {
+        let alike =
+            |a: char, b: char| in_any_case(a, b) || !short && look_alike(a) == look_alike(b);
+        // One of them may be read as a Latin letter, and the other not (see
+        // `clean::latin`). `Т` and `т` don't look like the same one.
+        let mut cases = want.to_lowercase().chain(want.to_uppercase());
+        in_any_case(want, read) || cases.any(|want| alike(latin_twin(want), latin_twin(read)))
     };
     let mut k = at;
     for (p, part) in entry.iter().enumerate() {
@@ -188,6 +190,22 @@ mod tests {
     #[test]
     fn finds_words_of_scripts_without_spaces() {
         assert_eq!(found("私は田中太郎です", &["田中太郎"]), vec!["田中太郎"]);
+    }
+
+    #[test]
+    fn finds_words_read_in_another_script() {
+        for (line, word, value) in [
+            // Latin letters read as Cyrillic ones, and among real ones
+            ("спросить Мауа Сох", "Maya Cox", "Maya Cox"),
+            ("МауаИванова", "Maya", "Мауа"),
+            // Cyrillic letters that all look like Latin ones
+            ("это Тарас.", "Тарас", "Tapac"),
+            ("ТАРАС", "Тарас", "TAPAC"),
+            ("марта", "Марта", "Mapma"),
+            ("Анна Петрова", "анна петрова", "Анна Петрова"),
+        ] {
+            assert_eq!(found(line, &[word]), vec![value], "{line}");
+        }
     }
 
     #[test]

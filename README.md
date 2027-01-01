@@ -41,6 +41,8 @@ Names, street addresses and faces come after v0.1. Names you put on your list ar
 
 Counted is what's on the list above. The 400 also have 1,411 things in them that only look private, such as dates, version numbers and order numbers, and one of those was hidden. A screenshot takes about 0.4 seconds on a laptop, and up to 2.6 if it's big and full of text. On battery, that's about three times as long. [How it's measured](eval/CONTEXT.md)
 
+It reads text in the language of your Windows. Tried in eight of them with 48 more screenshots, it hid between 96% and 99% in English, German, Russian, Greek, Chinese, Japanese and Korean, and 94% in Arabic.
+
 So it finds nearly everything, but not everything. **Look at what you share if it really matters.** What it can't do yet:
 
 - If you paste within half a second after the screenshot, you may still get the original.
