@@ -10,6 +10,7 @@
 
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
+use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
@@ -92,7 +93,10 @@ pub struct Notes {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
-    #[error("no OCR language is installed in Windows (Settings > Time & language > Language)")]
+    #[error(
+        "Windows can't read text in pictures in any of your languages. Add another one, such as \
+         English, in Settings > Time & language > Language & region"
+    )]
     NoLanguage,
     #[error("the image is empty")]
     EmptyImage,
@@ -100,6 +104,25 @@ pub enum ReadError {
     Windows(#[from] windows::core::Error),
     #[error(transparent)]
     Model(#[from] ModelError),
+}
+
+/// What Windows reads with. It can't read every language, such as Ukrainian or
+/// Hindi. Then it's the engine for another one it has, English if possible:
+/// most of what's private is in Latin letters anyway.
+fn engine() -> Result<OcrEngine, ReadError> {
+    if let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() {
+        return Ok(engine);
+    }
+    let mut others: Vec<_> = OcrEngine::AvailableRecognizerLanguages()?
+        .into_iter()
+        .collect();
+    let is_english = |language: &Language| {
+        let tag = language.LanguageTag();
+        tag.is_ok_and(|tag| tag.to_string_lossy().starts_with("en"))
+    };
+    others.sort_by_key(|language| !is_english(language));
+    let mut engines = others.iter().map(OcrEngine::TryCreateFromLanguage);
+    engines.find_map(Result::ok).ok_or(ReadError::NoLanguage)
 }
 
 /// Reads text from images with the Windows OCR engine and the line model.
@@ -110,8 +133,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Creates a reader for the first OCR language in the user's Windows
-    /// profile, with the line model.
+    /// Creates a reader for the first of the user's languages that Windows can
+    /// read, or for English if it can't read any, with the line model.
     pub fn new() -> Result<Self, ReadError> {
         let mut reader = Self::windows_only()?;
         reader.model = Some(LineModel::load()?);
@@ -121,8 +144,7 @@ impl Reader {
     /// A reader without the line model, to measure what the model adds.
     /// Misses most code-font text: not for real use.
     pub fn windows_only() -> Result<Self, ReadError> {
-        let engine =
-            OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| ReadError::NoLanguage)?;
+        let engine = engine()?;
         let max_dimension = OcrEngine::MaxImageDimension()?;
         Ok(Self {
             engine,
