@@ -1,61 +1,69 @@
-// Draws SnipScrub's placeholder icon and writes the files Tauri needs into
-// src-tauri/icons: three PNGs and an ICO. Run it with `npm run icons`. With a folder's
-// name, it writes the pictures of the Store's package there instead.
+// Draws SnipScrub's icon and writes the files Tauri needs into src-tauri/icons: three
+// PNGs and an ICO. Run it with `npm run icons`. With a folder's name, it writes the
+// pictures of the Store's package there instead.
 //
-// The design sits on a 16 x 16 grid, so sizes that are multiples of 16 get
-// sharp edges: a blue tile with two white lines of "text" and a solid dark
-// bar where a third line was covered.
+// The design sits on a 16 x 16 grid: a blue tile with two corners of a selection, and a
+// dark bar over what's in it. Together they make an S.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 
-const TILE = [37, 99, 235];
-const TEXT = [255, 255, 255];
-const BAR = [15, 23, 42];
+const SKY = [59, 130, 246]; // the tile, at the top
+const SEA = [29, 78, 216]; // and at the bottom
+const CORNERS = [255, 255, 255];
+const BAR = [11, 18, 38];
 
-// Later shapes are drawn on top. Coordinates are grid units; r rounds corners.
-const SHAPES = [
-  { x0: 1, y0: 1, x1: 15, y1: 15, r: 3, color: TILE },
-  { x0: 4, y0: 4, x1: 10, y1: 5, color: TEXT },
-  { x0: 4, y0: 7, x1: 12, y1: 9, color: BAR },
-  { x0: 4, y0: 11, x1: 11, y1: 12, color: TEXT },
-];
+const between = (low, value, high) => Math.min(Math.max(value, low), high);
 
-// Every pixel is sampled SAMPLES x SAMPLES times, to smooth the corners.
-const SAMPLES = 8;
+/** How far a point is from a rounded box around the middle. Inside, that's negative. */
+function fromBox(x, y, halfWidth, halfHeight, r) {
+  const dx = Math.abs(x - 8) - halfWidth + r;
+  const dy = Math.abs(y - 8) - halfHeight + r;
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+}
 
-function covers(shape, x, y) {
-  if (x < shape.x0 || x >= shape.x1 || y < shape.y0 || y >= shape.y1) return false;
-  const r = shape.r ?? 0;
-  const cx = Math.min(Math.max(x, shape.x0 + r), shape.x1 - r);
-  const cy = Math.min(Math.max(y, shape.y0 + r), shape.y1 - r);
-  return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+/** The same for the selection's top left corner, a line that begins at `edge`. */
+function fromCorner(x, y, edge, width) {
+  const r = 1.5;
+  const line = edge + width / 2;
+  const turn = line + r;
+  const across = Math.hypot(x - between(turn, x, 10.3), y - line);
+  const down = Math.hypot(x - line, y - between(turn, y, 8));
+  const around = x < turn && y < turn ? Math.abs(Math.hypot(x - turn, y - turn) - r) : Infinity;
+  return Math.min(across, down, around) - width / 2;
 }
 
 /** Returns size x size RGBA pixels, top row first. The icon takes `share` of the width. */
 function draw(size, share = 1) {
   const pixels = Buffer.alloc(size * size * 4);
-  const unit = 16 / size / share;
-  const edge = 8 - 8 / share;
+  const pixel = 16 / size / share;
+  // In a small icon, a line between two rows of pixels would be a blurry one.
+  const sharp = (length) => (size < 64 ? Math.round(length / pixel) * pixel : length);
+  const [edge, width, halfBar] = [3.15, 1.7, 1.3].map(sharp);
   for (let row = 0; row < size; row++) {
     for (let col = 0; col < size; col++) {
-      const sum = [0, 0, 0];
-      let hits = 0;
-      for (let sy = 0; sy < SAMPLES; sy++) {
-        for (let sx = 0; sx < SAMPLES; sx++) {
-          const x = edge + (col + (sx + 0.5) / SAMPLES) * unit;
-          const y = edge + (row + (sy + 0.5) / SAMPLES) * unit;
-          const shape = SHAPES.findLast((s) => covers(s, x, y));
-          if (!shape) continue;
-          shape.color.forEach((c, i) => (sum[i] += c));
-          hits++;
-        }
+      const x = 8 + (col + 0.5 - size / 2) * pixel;
+      const y = 8 + (row + 0.5 - size / 2) * pixel;
+      const corners = Math.min(
+        fromCorner(x, y, edge, width),
+        fromCorner(16 - x, 16 - y, edge, width),
+      );
+      const layers = [
+        [fromBox(x, y, 8, 8, 3.6), SKY.map((sky, i) => sky + ((SEA[i] - sky) * y) / 16)],
+        [corners, CORNERS],
+        [fromBox(x, y, 8 - edge, halfBar, 0.5), BAR],
+      ];
+      let color = [0, 0, 0];
+      let alpha = 0;
+      for (const [far, paint] of layers) {
+        const covered = between(0, 0.5 - far / pixel, 1);
+        const all = covered + alpha * (1 - covered);
+        if (all > 0) color = color.map((c, i) => c + ((paint[i] - c) * covered) / all);
+        alpha = all;
       }
-      const at = (row * size + col) * 4;
-      if (hits > 0) sum.forEach((c, i) => (pixels[at + i] = Math.round(c / hits)));
-      pixels[at + 3] = Math.round((hits / SAMPLES ** 2) * 255);
+      pixels.set([...color, alpha * 255].map(Math.round), (row * size + col) * 4);
     }
   }
   return pixels;

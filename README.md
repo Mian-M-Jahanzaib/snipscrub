@@ -1,4 +1,4 @@
-# SnipScrub
+# <img src="app/src-tauri/icons/128x128.png" width="40" align="top" alt=""> SnipScrub
 
 **Take a screenshot, paste it, and the passwords, keys and emails in it are already covered.** SnipScrub is a small Windows app that does this by itself, entirely on your PC.
 
@@ -20,7 +20,7 @@ If you paste without looking, what you paste is already covered. If there's noth
 
 ![The window shows the covered screenshot, next to a list of what was hidden: an email address, a password, a link with a password and three keys, each with a checkbox.](docs/pictures/window.png)
 
-In the settings, you can add words of your own that are always hidden, such as your name or a client's. You can choose what becomes of the originals, or have SnipScrub ask first instead of hiding things right away.
+In the settings, you can add words of your own that are always hidden, such as your name or a client's. You can choose what becomes of the originals, or have SnipScrub ask first instead of hiding things right away. If you delete a screenshot, it goes off the clipboard too, unless you'd rather keep it there.
 
 ## What it hides
 
