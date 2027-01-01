@@ -64,6 +64,8 @@ jobs:
     name: Tray app
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      installer: ${{ steps.installer.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,6 +88,7 @@ jobs:
         working-directory: app
         run: npm run check-installer
       - name: Keep the installer
+        id: installer
         uses: actions/upload-artifact@v7
         with:
           path: target/release/bundle/nsis/*-setup.exe
@@ -108,6 +111,32 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: pictures
+          path: target/pictures/
+
+  # The same installer on an older Windows. GitHub has no Windows 10, but Server 2022 has
+  # its taskbar and its windows.
+  windows-10:
+    name: Tray app on Windows 10
+    needs: tray-app
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch the installer
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.tray-app.outputs.installer }}
+          path: target/release/bundle/nsis/
+      - name: Install the app, and check it
+        working-directory: app
+        run: npm run check-installer
+      - name: Keep pictures of the installer
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-windows-10
           path: target/pictures/
 
   oldest-rust:

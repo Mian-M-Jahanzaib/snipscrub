@@ -26,8 +26,13 @@ function Get-Notice { Get-Windows | Where-Object { $_.Title -eq 'SnipScrub notic
 function Get-MenuWindow { Get-Windows | Where-Object { $_.Class -eq '#32768' } | Select-Object -First 1 }
 
 # What the taskbar sends the icon's own hidden window for a click. The class and
-# the message are the tray-icon crate's.
+# the message are the tray-icon crate's. It only listens if Windows can say where the
+# icon is, as it can whenever somebody clicks on it.
 function Send-IconClick($mouseMessage) {
+    if (-not [Native]::ShowsIcon($tray.Handle, $iconId)) {
+        [Native]::OpenArrow()
+        [void](Wait-Until { [Native]::ShowsIcon($tray.Handle, $iconId) })
+    }
     [void][Native]::PostMessage($tray.Handle, 6002, [IntPtr]$iconId, [IntPtr]$mouseMessage)
 }
 function Send-Key($window, $key) {
@@ -271,8 +276,9 @@ try {
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That $window 'it opens the window'
     # It depends on what's on the clipboard.
-    $text = Wait-Until { Find-Text $window '^SnipScrub is on$|^Checking |^Couldn''t check |^Hide | hidden$' } 20
-    Assert-That $text 'the window shows its page'
+    $pattern = '^SnipScrub is on$|^Checking |^Couldn''t check |^Hide | hidden$|^Nothing private found$'
+    $text = Wait-Until { Find-Text $window $pattern } 20
+    Assert-That $text "the window shows its page: $($text.Current.Name)"
 
     $connections = @{}
     $end = (Get-Date).AddSeconds($Seconds)

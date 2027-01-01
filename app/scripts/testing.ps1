@@ -22,6 +22,7 @@ public static class Native {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id, out Rect rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
@@ -44,12 +45,23 @@ public static class Native {
         return found.ToArray();
     }
 
-    // Whether the taskbar has an icon with this id.
-    public static bool HasIcon(IntPtr window, uint id) {
+    // Whether the taskbar has an icon with this id, and can say where: on Windows 10, it
+    // can't as long as the icon is behind the arrow.
+    public static bool HasIcon(IntPtr window, uint id) { return FindIcon(window, id) >= 0; }
+    public static bool ShowsIcon(IntPtr window, uint id) { return FindIcon(window, id) == 0; }
+    static int FindIcon(IntPtr window, uint id) {
         var icon = new IconId { Window = window, Id = id };
         icon.Size = (uint)Marshal.SizeOf(icon);
         Rect rect;
-        return Shell_NotifyIconGetRect(ref icon, out rect) == 0;
+        return Shell_NotifyIconGetRect(ref icon, out rect);
+    }
+
+    // Clicks the arrow in Windows 10's taskbar.
+    public static void OpenArrow() {
+        var taskbar = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        var corner = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+        var arrow = FindWindowEx(corner, IntPtr.Zero, "Button", null);
+        PostMessage(arrow, 0x00F5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero);
     }
 
     // Windows only makes it for the first screenshot, unless somebody asks.
