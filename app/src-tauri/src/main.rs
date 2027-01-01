@@ -105,10 +105,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     autostart::begin(&store, first_start);
     app.manage(Arc::clone(&store));
-    let tray = Arc::new(Tray::new(app.handle())?);
-    let (watch, files) = watch(app.handle().clone(), store, tray)?;
+    let (watch, files) = watch(app.handle().clone(), store)?;
     app.manage(watch);
     app.manage(files);
+    // After the watch, as this waits for the taskbar. That can take a while when
+    // the user has just signed in.
+    app.manage(Tray::new(app.handle())?);
     let handle = app.handle().clone();
     only_copy.when_another_starts(move || window::open_soon(&handle));
     if first_start {
@@ -133,12 +135,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// Starts the watch on the clipboard, and what looks after saved screenshots.
-/// They tell `tray` and the window.
-fn watch(
-    app: AppHandle,
-    store: Arc<Store>,
-    tray: Arc<Tray<Wry>>,
-) -> Result<(Watch, Files), Box<dyn Error>> {
+/// They tell the icon and the window once the app runs.
+fn watch(app: AppHandle, store: Arc<Store>) -> Result<(Watch, Files), Box<dyn Error>> {
     let (keeping, asking) = (Arc::clone(&store), Arc::clone(&store));
     let asks_first = move || asking.asks_first();
     let checker = move || {
@@ -150,9 +148,9 @@ fn watch(
     let tell = move |number, news: News| {
         telling.look();
         // The icon is the main thread's, and the watch can't wait for it.
-        let (handle, tray) = (app.clone(), Arc::clone(&tray));
+        let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            tray.show(&news);
+            handle.state::<Tray<Wry>>().show(&news);
             let place = news.place();
             let _ = handle.emit_to(window::NAME, "news", PageNews { number, place });
             match news {
