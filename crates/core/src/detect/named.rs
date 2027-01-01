@@ -721,6 +721,13 @@ fn before_name(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
         let text = string(c, &word).to_lowercase();
         if text == "as" || text == "is" {
             let mut value = word_ending(c, word.start)?;
+            // `482913 is the verification code`, `Shop:482913 is your ...`
+            let digits = c[value.clone()].iter().rev();
+            let code = value.end - digits.take_while(|c| c.is_ascii_digit()).count();
+            let alone = code == value.start || c[code - 1] == ':';
+            if alone && matches!(value.end - code, 4..=8) && ends_in_code(&c[name..end]) {
+                return Some((rule, code..value.end));
+            }
             let quote = |k: usize| QUOTES.contains(c[k]);
             while value.len() > 1 && quote(value.start) {
                 value.start += 1;
@@ -1203,6 +1210,8 @@ mod tests {
             ("Passcode is 482913", "482913"),
             ("Your verification code is 482913", "482913"),
             ("Your verification code IS 482913", "482913"),
+            ("482913 is the verification code", "482913"),
+            ("Shop:482913 is your verification code.", "482913"),
             ("your OTP is 482913, it works for ten minutes", "482913"),
             ("office door, passcode 482913", "482913"),
             ("the new pw should be hunter2-prod", "hunter2-prod"),
