@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src-tauri/icons/128x128@2x.png" width="112" alt="The logo: a marker on the line it has just blacked out">
+<img src="app/src-tauri/icons/128x128@2x.png" width="112" alt="The logo: the corners of a screenshot's selection, and one line of the text in it is blacked out">
 
 # SnipScrub
 

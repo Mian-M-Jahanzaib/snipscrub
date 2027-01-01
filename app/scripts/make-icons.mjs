@@ -2,66 +2,39 @@
 // PNGs and an ICO. Run it with `npm run icons`. With a folder's name, it writes the
 // pictures of the Store's package there instead.
 //
-// The design: a note with a line that's blacked out, and the marker that did it. Every
-// edge is straight or goes at 45 degrees through the corners of pixels, and small sizes
-// have numbers of their own. So it's sharp wherever Windows shows it.
+// The design: the corners of a screenshot's selection, and a text in it with one line
+// blacked out. There's as much room outside the corners as inside. Every straight edge
+// is between two pixels, in every size, so it's sharp wherever Windows shows it.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 
-const NOTE = [255, 201, 43];
-const WORDS = [217, 147, 0];
+const TILE = [255, 201, 43];
+const WORDS = [255, 255, 255];
 const INK = [21, 23, 28];
-const RING = [255, 255, 255];
 
-// Where things are, in pixels. `words` and `bar` have x, y, width and height. The marker
-// goes up to the right, where x + y stays the same: its `tip` and `body` are between two
-// such sums. The others say where along it something begins, as x - y.
-const SMALL = {
-  16: {
-    words: [[2, 3, 5, 1], [2, 6, 3, 1]],
-    bar: [2, 10, 12, 4],
-    tip: [14, 17],
-    body: [13, 18],
-    neck: -3,
-    ring: [-2, 0],
-    end: 9,
-  },
-  20: {
-    words: [[3, 4, 6, 1], [3, 7, 4, 1]],
-    bar: [3, 12, 14, 5],
-    tip: [17, 21],
-    body: [16, 22],
-    neck: -4,
-    ring: [-2, 0],
-    end: 12,
-  },
-  24: {
-    words: [[3, 5, 8, 2], [3, 9, 5, 2]],
-    bar: [3, 15, 18, 6],
-    tip: [21, 26],
-    body: [20, 27],
-    neck: -4,
-    ring: [-3, -1],
-    end: 14,
-  },
-};
-
+/** Where things are, in whole pixels. The numbers are for an icon 32 wide. */
 function layout(size) {
-  if (SMALL[size]) return SMALL[size];
-  const whole = (numbers) =>
-    numbers.map((number) => Math.round((number * size) / 32));
-  const [neck, end] = whole([-4, 19]);
+  const whole = (number) => Math.round((number * size) / 32);
+  // Outside the corners, and between them and the text. In the smallest, more would
+  // leave nothing for the text.
+  const room = size < 20 ? 1 : whole(3);
+  const thick = size < 28 ? 2 : whole(9) - 2 * room;
+  const start = 2 * room + thick;
+  const width = size - 2 * start;
+  const line = whole(2);
+  const gap = Math.round((2 * width) / 7 - line);
   return {
-    words: [whole([4, 7, 11, 2]), whole([4, 12, 6, 2])],
-    bar: whole([4, 20, 24, 7]),
-    tip: whole([29, 35]),
-    body: whole([27, 37]),
-    neck,
-    ring: whole([-1, 1]),
-    end,
+    room,
+    thick,
+    arm: whole(8),
+    words: [
+      [start, start, Math.round(width * 0.64), line],
+      [start, size - start - line, Math.round(width * 0.82), line],
+    ],
+    bar: [start, start + line + gap, width, width - 2 * (line + gap)],
   };
 }
 
@@ -78,46 +51,27 @@ const box =
       Math.abs(y - top - height / 2) - height / 2,
       r,
     );
-/** A box along the marker, between two sums and two differences. */
-const leaning =
-  ([low, high], from, to, r = 0) =>
-  (x, y) =>
-    fromBox(
-      (Math.abs(x + y - (low + high) / 2) - (high - low) / 2) * Math.SQRT1_2,
-      (Math.abs(x - y - (from + to) / 2) - (to - from) / 2) * Math.SQRT1_2,
-      r,
-    );
-/** From the neck, where it's as wide as the tip, to where it's as wide as the body. */
-const shoulder =
-  ({ tip, body, neck, ring }) =>
-  (x, y) => {
-    const along = (x - y - neck) / (ring[0] - neck);
-    const edge = (end) =>
-      tip[end] + (body[end] - tip[end]) * Math.min(Math.max(along, 0), 1);
-    const beside = Math.max(edge(0) - x - y, x + y - edge(1));
-    return Math.max(beside, neck - x + y, x - y - ring[1]) * Math.SQRT1_2;
-  };
+/** The corners: a frame, without the middle of its sides. */
+const corners = (size, { room, thick, arm }, r) => {
+  const frame = (from, r) => box(from, from, size - 2 * from, size - 2 * from, Math.max(r, 0));
+  const outside = frame(room, r - room);
+  const inside = frame(room + thick, r - room - thick);
+  const beyond = (at) => Math.min(at, size - at) - room - arm;
+  return (x, y) => Math.max(outside(x, y), -inside(x, y), beyond(x), beyond(y));
+};
 
 /** Returns size x size RGBA pixels, top row first. The icon takes `share` of the width. */
 function draw(size, share = 1) {
   const inner = Math.round(size * share);
   const margin = Math.floor((size - inner) / 2);
   const at = layout(inner);
-  const round = inner < 32 ? 0 : inner / 32;
-  const [, top] = at.bar;
+  const r = inner * 0.22;
+  const soft = (number) => (inner < 32 ? 0 : number);
   const layers = [
-    [box(0, 0, inner, inner, inner * 0.22), NOTE],
-    ...at.words.map((words) => [box(...words, round), WORDS]),
-    [box(...at.bar, round), INK],
-    // Down to the bar, and a pixel into it
-    [
-      (x, y) =>
-        Math.max(leaning(at.tip, -inner, at.ring[1])(x, y), y - top - 1),
-      INK,
-    ],
-    [shoulder(at), INK],
-    [leaning(at.body, at.ring[0], at.end, round), INK],
-    [leaning(at.body, ...at.ring), RING],
+    [box(0, 0, inner, inner, r), TILE],
+    [corners(inner, at, r), INK],
+    ...at.words.map((words) => [box(...words, soft(words[3] / 2)), WORDS]),
+    [box(...at.bar, soft(inner / 32)), INK],
   ];
   const pixels = Buffer.alloc(size * size * 4);
   for (let row = 0; row < inner; row++) {
