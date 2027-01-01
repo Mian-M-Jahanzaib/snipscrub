@@ -147,7 +147,8 @@ pub(super) fn value_start(c: &[char], name: usize, end: usize) -> Option<(usize,
     }
     let word = c[start..].iter().take_while(|c| c.is_alphanumeric());
     let word: String = word.collect();
-    if IS.contains(&word.as_str()) && !quoted {
+    // The OCR reads a small `is` in capitals at times.
+    if IS.contains(&word.to_lowercase().as_str()) && !quoted {
         let (start, _, quoted) = after_signs(c, start + word.chars().count());
         // `password is generated for root@localhost: ...`
         let text: String = c[value(c, start, quoted, Sign::Is)].iter().collect();

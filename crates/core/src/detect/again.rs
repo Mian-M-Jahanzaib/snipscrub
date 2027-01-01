@@ -4,7 +4,7 @@
 
 use super::keys::look_alike;
 use super::named::name_before;
-use super::{SOFT, Text, card, in_run, ip, phone};
+use super::{SOFT, Text, card, iban, in_run, ip, phone};
 use crate::Line;
 
 /// Names of secrets long enough that a word much like one is most likely that
@@ -26,7 +26,7 @@ const CARD_DIGITS: usize = 10;
 pub(crate) fn lacks_value(line: &Line) -> bool {
     let text = Text::new(&[line]);
     let c = &text.chars;
-    (names_value(c) || like_a_card(c)) && in_run(&text).is_empty()
+    (names_value(c) || like_a_card(c) || iban::looks_like_one(c)) && in_run(&text).is_empty()
 }
 
 /// Whether `again` is a better reading of a `line` that lacks its value: a

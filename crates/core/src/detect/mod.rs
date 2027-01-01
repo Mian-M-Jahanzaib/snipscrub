@@ -10,10 +10,11 @@
 //! inside a key doesn't stop it being found (docs/decisions/0008, 0010).
 //!
 //! One rule per file: `email`, `keys` (keys and tokens with a known format),
-//! `private_key`, `ip`, `card`, `phone`, `login` (URLs and connection
-//! strings with a password in them), `link` (secrets in links), `named`
-//! (secrets that only their name gives away), `noted` (a user and a password
-//! noted down together), `command` (passwords given to commands and
+//! `private_key`, `ip`, `card`, `iban` (bank accounts), `recovery` (keys of
+//! encrypted drives), `phone`, `login` (URLs and connection strings with a
+//! password in them), `link` (secrets in links), `one_time` (codes in messages),
+//! `named` (secrets that only their name gives away), `noted` (a user and a
+//! password noted down together), `command` (passwords given to commands and
 //! functions), `insert` (secrets in SQL), `table` (what a column's other
 //! cells or its header say is sensitive), `near` (passwords that only their
 //! looks and the rest of the line give away) and `word_list` (the user's own
@@ -28,6 +29,7 @@ mod clean;
 mod command;
 mod email;
 mod formats;
+mod iban;
 mod insert;
 mod ip;
 mod keys;
@@ -38,8 +40,10 @@ mod named;
 mod near;
 mod noted;
 mod number;
+mod one_time;
 mod phone;
 mod private_key;
+mod recovery;
 mod table;
 mod word_list;
 mod wrap;
@@ -101,8 +105,11 @@ const RULES: &[fn(&Text) -> Vec<Match>] = &[
     keys::find,
     ip::find,
     card::find,
+    iban::find,
+    recovery::find,
     phone::find,
     login::find,
+    one_time::find,
     named::find,
     noted::find,
     command::find,

@@ -72,6 +72,17 @@ const NAMES: &[(&str, &[&str])] = &[
     (PASSWORD, &["pin"]),
     (PASSWORD, &["pin", "code"]),
     (PASSWORD, &["access", "code"]),
+    (PASSWORD, &["authentication", "code"]),
+    (PASSWORD, &["backup", "code"]),
+    (PASSWORD, &["confirmation", "code"]),
+    (PASSWORD, &["login", "code"]),
+    (PASSWORD, &["recovery", "code"]),
+    (PASSWORD, &["recovery", "key"]),
+    (PASSWORD, &["security", "code"]),
+    (PASSWORD, &["verification", "code"]),
+    (PASSWORD, &["one", "time", "code"]),
+    (PASSWORD, &["otp"]),
+    (PASSWORD, &["otp", "code"]),
     (PASSWORD, &["shared", "key"]),
     // `ConvertTo-SecureString "..."` in PowerShell
     (PASSWORD, &["secure", "string"]),
@@ -569,13 +580,23 @@ fn named_at(c: &[char], end: usize) -> Option<(&'static str, Range<usize>)> {
     // may be one of a chip
     let digits = matches!(text.len(), 4..=8) && text.chars().all(|c| c.is_ascii_digit());
     let word = &c[name..end];
-    let code = word.starts_with(&['P', 'I', 'N']) || starts_with(word, "passcode");
+    let code = word.starts_with(&['P', 'I', 'N'])
+        || ["passcode", "otp"]
+            .iter()
+            .any(|code| starts_with(word, code))
+        || ends_in_code(word);
     let digits = digits && (sign != Sign::Space || ends_run && code);
     if starts_with(word, "pin") || digits && code {
         return digits.then_some((rule, value));
     }
     let named = !names_itself(c, name..end, &text) && !of_assembly(c, end);
     (named && likely(rule, &text, sign, quoted, line)).then_some((rule, value))
+}
+
+/// Whether a name is that of a code, such as `verification code`.
+fn ends_in_code(name: &[char]) -> bool {
+    let word = name.rsplit(|c| !c.is_alphanumeric()).next();
+    word.is_some_and(|word| string(word, &(0..word.len())).eq_ignore_ascii_case("code"))
 }
 
 /// Whether `PASS` in `name` says that the test in `value` did, as in
@@ -1023,6 +1044,10 @@ mod tests {
             ("password: m*FG$vy##rTd%sj", "m*FG$vy##rTd%sj"),
             ("dana@srv1:~$ login --password swordfish", "swordfish"),
             ("PIN and passcode: 482913", "482913"),
+            ("2FA backup code: 8f3k-29dm", "8f3k-29dm"),
+            ("Recovery code: 7KQ2M-XV9TD", "7KQ2M-XV9TD"),
+            ("Verification code: 482913", "482913"),
+            ("OTP: 4829", "4829"),
             ("Passcode: IshCPH", "IshCPH"),
             ("pw: Monkey12", "Monkey12"),
             ("pw: Mytoken4", "Mytoken4"),
@@ -1176,6 +1201,9 @@ mod tests {
             ("Your PIN is 4829", "4829"),
             ("SIM PIN 4829", "4829"),
             ("Passcode is 482913", "482913"),
+            ("Your verification code is 482913", "482913"),
+            ("Your verification code IS 482913", "482913"),
+            ("your OTP is 482913, it works for ten minutes", "482913"),
             ("office door, passcode 482913", "482913"),
             ("the new pw should be hunter2-prod", "hunter2-prod"),
             ("Default password: swordfish", "swordfish"),
@@ -1198,6 +1226,11 @@ mod tests {
         }
         for line in [
             "Password for this account is managed by IT",
+            "Enter the verification code we sent you",
+            "Backup code is written in Rust",
+            "WHERE password IS NOT NULL AND token IS NULL",
+            "Security code review on 2026-01-04",
+            "the server runs Erlang/OTP 27",
             "I forgot the password for the backup of 2019",
             "The token for the next page is empty",
             "password -> String",

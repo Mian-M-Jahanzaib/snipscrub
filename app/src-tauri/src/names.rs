@@ -9,6 +9,7 @@ const NAMES: &[(&str, &str)] = &[
     ("email", "Email address"),
     ("google-oauth", "Google OAuth secret"),
     ("jwt", "Web token (JWT)"),
+    ("one-time-code", "One-time code"),
     ("own-word", "Your own word"),
     ("session", "Session ID"),
     ("sk-key", "API key"),

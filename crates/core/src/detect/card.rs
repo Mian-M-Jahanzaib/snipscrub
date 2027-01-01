@@ -3,11 +3,15 @@
 //! (the Luhn checksum, docs/decisions/0004). Masked numbers (`•••• 4242`)
 //! and order numbers aren't long enough or don't add up. Right after a word
 //! like `card` the check digit may be wrong, as one misread digit makes it.
+//! The code on its back counts after its name: `CVC 123`.
 
 use super::number;
 use super::{Match, SOFT, Text};
 
 pub(super) const RULE: &str = "card-number";
+const CODE: &str = "card-security-code";
+/// The OCR reads `CVV` as `CW` at times.
+const CODE_NAMES: &[&str] = &["cvc", "cvc2", "cvv", "cvv2", "cw"];
 /// Words before a card number, up to `NEAR` words away: `card for ads 4242 ...`.
 const CARD_WORDS: &[&str] = &["card", "visa", "mastercard", "amex", "debit", "credit"];
 const NEAR: usize = 4;
@@ -19,10 +23,11 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < c.len() {
-        match card_at(c, at) {
-            Some(end) => {
+        let card = card_at(c, at).map(|end| (RULE, end));
+        match card.or_else(|| Some((CODE, code_at(c, at)?))) {
+            Some((rule, end)) => {
                 found.push(Match {
-                    rule: RULE,
+                    rule,
                     chars: at..end,
                 });
                 at = end;
@@ -31,6 +36,24 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         }
     }
     found
+}
+
+/// Where a card's security code starting at `at` ends, if one does:
+/// `CVC 123`, `CVV: 1234`.
+fn code_at(c: &[char], at: usize) -> Option<usize> {
+    let digits = c[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let end = at + digits;
+    let signs = c[..at].iter().rev();
+    let signs = signs
+        .take_while(|c| matches!(**c, ':' | ' ' | SOFT))
+        .count();
+    let name = at - signs;
+    let words = number::words_before(c, name, 1);
+    let named = words.iter().any(|word| CODE_NAMES.contains(&word.as_str()));
+    let named = named && c[name - 1].is_alphanumeric();
+    let goes_on = c.get(end).is_some_and(|c| c.is_alphanumeric())
+        || number::goes_on(c, end, &['.', '-', '/']);
+    (matches!(digits, 3 | 4) && matches!(signs, 1..=3) && named && !goes_on).then_some(end)
 }
 
 /// Whether `header` says card numbers are under it: `Card`, `Card number`.
@@ -175,6 +198,28 @@ mod tests {
             .into_iter()
             .map(|m| text.string(m.chars))
             .collect()
+    }
+
+    #[test]
+    fn finds_the_code_on_its_back() {
+        for (words, code) in [
+            (&["exp", "08/28", "CVC", "123"][..], "123"),
+            (&["CVV:", "1234,"], "1234"),
+            (&["cvv2", ":", "123"], "123"),
+        ] {
+            assert_eq!(cards(words), vec![code]);
+        }
+        for words in [
+            &["CVC", "12345"][..],
+            &["CVC", "123.5"],
+            &["CVC", "is", "the", "123"],
+            &["CVC-123"],
+            &["CW", "2026-01-04"],
+            &["<info@shop.cw>", "2026,"],
+            &["version", "123"],
+        ] {
+            assert_eq!(cards(words), Vec::<String>::new(), "{words:?}");
+        }
     }
 
     /// The networks' published test numbers.
