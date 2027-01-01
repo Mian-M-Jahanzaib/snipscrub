@@ -17,8 +17,10 @@ For Windows 10 and 11. Free, open source, and it works without the internet.
 ## Install it
 
 1. **[Download SnipScrub](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest/download/SnipScrub-Setup.exe)** (16 MB).
+
+   Does your browser say that the file isn't commonly downloaded? You can keep it: in Edge, click the three dots next to it, then **Keep**, **Show more** and **Keep anyway**. In Chrome, click the warning and choose to keep it.
 2. **Open the file** you got, `SnipScrub-Setup.exe`. It's in your Downloads folder.
-3. **Windows may warn you**, because SnipScrub is new and not signed yet. Click **More info**, then **Run anyway**. ([Why?](#questions))
+3. **Windows may warn you too**, because SnipScrub is new and not signed yet. Click **More info**, then **Run anyway**. ([Why?](#questions))
 
    <img src="docs/pictures/install.svg" width="760" alt="Windows' blue warning twice: first with a ring around More info, then with a ring around Run anyway.">
 
@@ -80,8 +82,8 @@ Did it miss something, or cover something harmless? Please report it, so the nex
 
 ## Questions
 
-**Why does Windows warn me about it?**
-Windows warns about programs that are new and not signed. A signature is planned. Until then you can check for yourself: GitHub builds the installer from the code on this page, and each release links to that build.
+**Why am I warned about it?**
+Browsers and Windows warn about programs that are new and not signed. A signature is planned. Until then you can check for yourself: GitHub builds the installer from the code on this page, and each release links to that build.
 
 **Does it update itself?**
 The one you download here doesn't, because it never goes online. Its settings have a link to the newest version, and it tells you when yours is a few months old. Install the new one over the old one, and your settings stay. A version for the Microsoft Store is on its way: Windows keeps that one up to date by itself.
