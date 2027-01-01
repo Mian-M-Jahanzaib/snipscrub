@@ -55,11 +55,15 @@ fn follow(
             // Somebody may have set the clock back.
             since = since.min(SystemTime::now());
             let files = new_files(&place, since);
-            if let Some(newest) = files.first() {
-                since = newest.made;
+            // One that was made in this very moment isn't complete yet.
+            let mut change = changes.wait(Duration::ZERO);
+            if let Ok(false) = change {
+                if let Some(newest) = files.first() {
+                    since = newest.made;
+                }
+                tell(files);
+                change = changes.wait(every);
             }
-            tell(files);
-            let mut change = changes.wait(every);
             while let Ok(true) = change {
                 change = changes.wait(quiet);
             }
@@ -190,7 +194,7 @@ mod tests {
             let short = Duration::from_millis;
             follow(
                 || Some(there.clone()),
-                short(300),
+                short(500),
                 short(50),
                 |files| {
                     let sizes = files
@@ -228,7 +232,7 @@ mod tests {
         for name in ["4.png", "5.png"] {
             write("too late.png", &["a"]);
             fs::remove_dir_all(&place).unwrap();
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(700));
             fs::create_dir(&place).unwrap();
             thread::sleep(Duration::from_millis(200));
             write(name, &["abc"]);
