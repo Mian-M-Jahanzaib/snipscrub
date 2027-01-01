@@ -22,6 +22,9 @@ pub struct Settings {
     pub ask_first: bool,
     /// What stays of a saved screenshot with something private in it.
     pub keep: Keep,
+    /// Whether a screenshot stays on the clipboard when the user deletes its
+    /// file.
+    pub keep_deleted: bool,
     /// The user's own words and phrases, which are hidden too.
     pub words: Vec<String>,
     /// Whether the user doesn't want Windows to start the app. What Windows
@@ -62,6 +65,10 @@ impl Store {
 
     pub fn keep(&self) -> Keep {
         self.now().keep
+    }
+
+    pub fn forgets_deleted(&self) -> bool {
+        !self.now().keep_deleted
     }
 
     pub fn words(&self) -> WordList {
@@ -132,6 +139,7 @@ mod tests {
             let settings = Settings {
                 ask_first,
                 keep: Keep::Clean,
+                keep_deleted: ask_first,
                 words: vec!["Acme".into(), "Project Falcon".into()],
                 no_autostart: ask_first,
             };
@@ -145,6 +153,7 @@ mod tests {
         let store = open().unwrap();
         assert!(!store.asks_first());
         assert_eq!(store.keep(), Keep::Both);
+        assert!(store.forgets_deleted());
         assert!(store.may_autostart());
         assert!(store.words() == WordList::new(["Acme"]));
 

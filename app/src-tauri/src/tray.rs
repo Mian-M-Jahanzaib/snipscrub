@@ -113,7 +113,7 @@ fn tooltip(news: &News) -> String {
             format!("SnipScrub couldn't check the last picture: {why}")
         }
         News::Fine => "SnipScrub found nothing private in the last screenshot".into(),
-        News::Back(_) | News::Over => "SnipScrub".into(),
+        News::Back(_) | News::Over | News::Deleted => "SnipScrub".into(),
     };
     text.chars().take(TOOLTIP).collect()
 }

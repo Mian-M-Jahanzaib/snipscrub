@@ -29,6 +29,7 @@ mod review;
 mod save;
 mod saved;
 mod settings;
+mod track;
 mod tray;
 mod watch;
 mod window;
@@ -141,6 +142,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 /// They tell the icon and the window once the app runs.
 fn watch(app: AppHandle, store: Arc<Store>) -> Result<(Watch, Files), Box<dyn Error>> {
     let (keeping, asking) = (Arc::clone(&store), Arc::clone(&store));
+    let forgetting = Arc::clone(&store);
     let asks_first = move || asking.asks_first();
     let checker = move || {
         let store = Arc::clone(&store);
@@ -164,7 +166,7 @@ fn watch(app: AppHandle, store: Arc<Store>) -> Result<(Watch, Files), Box<dyn Er
                 | News::Saved(_)
                 | News::Cleaned(_)
                 | News::Stays(_) => notice::open_soon(&handle),
-                News::Fine | News::Back(_) | News::Over => notice::close(&handle),
+                News::Fine | News::Back(_) | News::Over | News::Deleted => notice::close(&handle),
             }
         });
     };
@@ -172,6 +174,7 @@ fn watch(app: AppHandle, store: Arc<Store>) -> Result<(Watch, Files), Box<dyn Er
     let rules = Rules {
         keep: Box::new(move || keeping.keep()),
         asks_first: Box::new(asks_first),
+        forgets: Box::new(move || forgetting.forgets_deleted()),
         tell: Box::new(move || {
             let _ = page.emit_to(window::NAME, "files", ());
         }),

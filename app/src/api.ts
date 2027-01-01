@@ -101,6 +101,8 @@ export interface Settings {
   /** Whether nothing is hidden before the user says so. */
   askFirst: boolean;
   keep: Keep;
+  /** Whether a screenshot stays on the clipboard when its file is deleted. */
+  keepDeleted: boolean;
   /** The user's own words to hide. */
   words: string[];
 }
@@ -148,7 +150,8 @@ export const sentence = (error: string) => `${error[0].toUpperCase()}${error.sli
 /** Something happened to a picture. */
 export interface News {
   number: number;
-  place: Place;
+  /** It's nowhere if the user has deleted the picture's file. */
+  place: Place | "nowhere";
 }
 
 export const onNews = (tell: (news: News) => void) =>

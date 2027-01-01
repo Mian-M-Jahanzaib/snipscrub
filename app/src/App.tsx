@@ -39,7 +39,10 @@ export default function App() {
 
   useEffect(() => {
     const listening = onNews(({ number, place }) => {
-      if (number === now.current.number) {
+      if (place === "nowhere") {
+        if (number === now.current.number) now.current = { number: 0, changed: false };
+        load();
+      } else if (number === now.current.number) {
         // It's the newest again, or there will be news about the next one too.
         setNewer(false);
         setShown((shown) => (shown?.kind === "checked" ? { ...shown, place } : shown));

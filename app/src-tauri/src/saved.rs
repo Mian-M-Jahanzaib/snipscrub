@@ -32,8 +32,9 @@ pub fn start(files: Files) {
 }
 
 /// Gives `tell` the new files in a folder, the newest first, once nothing has
-/// happened there for as long as `quiet` says. `folder` knows where it is, if
-/// there's one, and is asked again and again.
+/// happened there for as long as `quiet` says. That's none if something else
+/// happened, such as a file that was deleted, or if nothing did for long.
+/// `folder` knows where it is, if there's one, and is asked again and again.
 fn follow(
     folder: impl Fn() -> Option<PathBuf>,
     quiet: Duration,
@@ -56,8 +57,8 @@ fn follow(
             let files = new_files(&place, since);
             if let Some(newest) = files.first() {
                 since = newest.made;
-                tell(files);
             }
+            tell(files);
             let mut change = changes.wait(every);
             while let Ok(true) = change {
                 change = changes.wait(quiet);
@@ -195,7 +196,10 @@ mod tests {
                     let sizes = files
                         .iter()
                         .map(|file| fs::metadata(&file.path).unwrap().len());
-                    let _ = tell.send((names(&files), sizes.collect::<Vec<_>>()));
+                    let sizes: Vec<_> = sizes.collect();
+                    if !sizes.is_empty() {
+                        let _ = tell.send((names(&files), sizes));
+                    }
                 },
             );
         });

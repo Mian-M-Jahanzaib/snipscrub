@@ -228,6 +228,14 @@ function Test-Keys {
         Click-Notice 'Undo'
         Assert-That (Wait-Until { (Get-Copied) -eq $original }) 'Undo brings the original back'
         Assert-That (Wait-Until { (Get-Saved $file) -eq $original }) 'in the file too'
+        Remove-Item $file
+        $gone = { -not [Windows.Forms.Clipboard]::ContainsImage() }
+        Assert-That (Wait-Until $gone) 'a deleted screenshot goes off the clipboard'
+        [void](Select-MenuItem 'Open SnipScrub')
+        $page = Wait-Until { Get-AppWindow } 20
+        Assert-That (Wait-Until { Find-Text $page '^SnipScrub is on$' } 20) 'and the window doesn''t show it'
+        Close-Window $page
+        [void](Wait-Until { -not (Get-AppWindow) })
     } finally {
         $window.Close()
         Remove-Saved $file

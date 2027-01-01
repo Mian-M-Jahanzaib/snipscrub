@@ -103,6 +103,8 @@ pub enum News {
     Back(Place),
     /// Something else was copied, and nothing is known about that yet.
     Over,
+    /// The user has deleted it, so it's forgotten.
+    Deleted,
 }
 
 impl News {
@@ -113,6 +115,7 @@ impl News {
             Self::Hidden(_) | Self::TakenOff(_) | Self::Stays(_) | Self::Over => Place::Memory,
             Self::Saved(_) => Place::File,
             Self::Cleaned(_) => Place::Away,
+            Self::Deleted => Place::Nowhere,
             Self::Back(place) => *place,
         }
     }
@@ -129,6 +132,8 @@ pub enum Place {
     File,
     /// The same, but a clean one has the file's place now.
     Away,
+    /// It's forgotten, as the user has deleted its file.
+    Nowhere,
 }
 
 /// What's known about the user's last picture.
@@ -183,6 +188,7 @@ enum Order {
     Saved(Arc<Picture>, SystemTime, Verdict, bool, Sender<Option<u64>>),
     Replaced(u64, Choice),
     Stays(u64, String),
+    Discard(u64),
 }
 
 impl Watch {
@@ -296,6 +302,11 @@ impl Watch {
     /// Tells it why the file of a picture still shows everything.
     pub fn stays(&self, number: u64, why: String) {
         self.order(Order::Stays(number, why));
+    }
+
+    /// Takes a picture off the clipboard, if it's still there, and forgets it.
+    pub fn discard(&self, number: u64) {
+        self.order(Order::Discard(number));
     }
 
     fn ask<T>(&self, order: impl FnOnce(Sender<T>) -> Order) -> T {
@@ -433,6 +444,7 @@ impl Swapper {
             }
             Order::Replaced(number, choice) => self.file_is_replaced(number, choice),
             Order::Stays(number, why) => self.file_stays(number, why),
+            Order::Discard(number) => self.discard(number),
         }
     }
 
@@ -754,6 +766,28 @@ impl Swapper {
         }
     }
 
+    /// The user doesn't want a picture anymore, in any form.
+    fn discard(&mut self, number: u64) {
+        let open = Open::by(self.window);
+        if self.is_late(&open) {
+            return;
+        }
+        let is_there = match &self.copied {
+            Some(copied) if copied.number == number => {
+                matches!(copied.place, Place::Clipboard | Place::Memory)
+            }
+            // One with nothing private in it isn't kept.
+            None if self.count == number => open.picture().is_some(),
+            _ => return,
+        };
+        if is_there {
+            let _ = open.clear();
+        }
+        drop(open);
+        self.copied = None;
+        self.say(number, News::Deleted);
+    }
+
     /// Something else was copied, so what's known about the last picture
     /// doesn't help anymore.
     fn forget(&mut self) {
@@ -765,7 +799,7 @@ impl Swapper {
     }
 
     fn say(&mut self, number: u64, news: News) {
-        self.is_over = news == News::Over;
+        self.is_over = matches!(news, News::Over | News::Deleted);
         (self.tell)(number, news);
     }
 
@@ -1620,6 +1654,42 @@ mod tests {
             test.watch.stays(2, "it's open".into());
             test.ends_with(1);
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
+        });
+    }
+
+    #[test]
+    fn a_picture_is_forgotten_if_the_user_has_deleted_it() {
+        apart(|| {
+            let test = Test::new();
+            for (color, news) in [(FINE, News::Fine), (PRIVATE, News::Hidden(3))] {
+                test.copy(&picture_of(color));
+                assert_eq!(test.next_news(), news);
+                let number = test.last().number;
+                // That's another one.
+                test.watch.discard(number - 1);
+                assert!(test.on_clipboard().is_some());
+                test.watch.discard(number);
+                assert_eq!(test.next_news(), News::Deleted);
+                assert!(test.on_clipboard().is_none());
+                assert!(matches!(test.watch.last(), Last::Other));
+                test.watch.bring_back();
+            }
+            test.ends_with(2);
+
+            // What has nothing to do with it stays on the clipboard.
+            test.copy_text();
+            let copy = unsafe { GetClipboardSequenceNumber() };
+            let big = Picture::of(&RgbaImage::new(9, 8)).expect("a picture");
+            let things = Ok(vec![found()].into());
+            let saved = test
+                .watch
+                .saved(big.into(), SystemTime::now(), things, true);
+            assert_eq!(saved, Some(3));
+            assert_eq!(test.next_news(), News::Cleaned(1));
+            test.watch.discard(3);
+            assert_eq!(test.next_news(), News::Deleted);
+            assert_eq!(unsafe { GetClipboardSequenceNumber() }, copy);
+            test.ends_with(2);
         });
     }
 

@@ -19,6 +19,7 @@ use crate::clipboard::Picture;
 use crate::elsewhere;
 use crate::marks::Choice;
 use crate::replace::{Keep, Original, Saved, is_in_use, why};
+use crate::track::Track;
 use crate::watch::{Checked, Last, Outcome, Place, Watch};
 
 /// How many new files are checked at once only to tell the user.
@@ -61,7 +62,8 @@ struct Known {
 }
 
 enum Order {
-    /// These are new, the newest first.
+    /// These are new, the newest first. If there are none, something else may
+    /// have happened in the folder.
     New(Vec<File>),
     /// Something happened to the user's last picture.
     Look,
@@ -81,6 +83,8 @@ pub struct Rules {
     pub keep: Box<dyn Fn() -> Keep + Send>,
     /// Whether nothing may happen before the user says so.
     pub asks_first: Box<dyn Fn() -> bool + Send>,
+    /// Whether a screenshot is forgotten when the user deletes its file.
+    pub forgets: Box<dyn Fn() -> bool + Send>,
     /// Hears that the file of the last picture has changed.
     pub tell: Box<dyn Fn() + Send>,
     /// How long a check may take.
@@ -100,6 +104,7 @@ impl Files {
     }
 
     /// These files are new in the folder for screenshots, the newest first.
+    /// Without any, it only looks whether the user has deleted one.
     pub fn add(&self, files: Vec<File>) {
         let _ = self.orders.send(Order::New(files));
     }
@@ -197,6 +202,8 @@ struct Kept {
     picture: Arc<Picture>,
     made: SystemTime,
     saved: Saved,
+    /// Where the file goes if the user moves it.
+    track: Option<Track>,
     /// Whether the picture was checked by now.
     is_checked: bool,
     /// What was painted over in the picture when the file was brought in line
@@ -234,7 +241,12 @@ where
                 false => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match order {
-                Ok(Order::New(files)) => self.add(files),
+                Ok(Order::New(files)) => {
+                    if !files.is_empty() {
+                        self.add(files);
+                    }
+                    self.forget_deleted();
+                }
                 Ok(Order::Look) | Err(RecvTimeoutError::Timeout) => self.follow(),
                 Ok(Order::Put {
                     number,
@@ -282,6 +294,7 @@ where
                         picture,
                         made,
                         saved,
+                        track: None,
                         is_checked: false,
                         hidden: None,
                     });
@@ -352,6 +365,7 @@ where
                 picture,
                 made,
                 saved,
+                track: None,
                 is_checked: true,
                 hidden,
             });
@@ -374,6 +388,20 @@ where
                     RecvTimeoutError::Disconnected => "the check broke off".into(),
                 })
             })
+    }
+
+    /// Who deletes a screenshot mostly doesn't want to paste it either, or see
+    /// it in the window.
+    fn forget_deleted(&mut self) {
+        let is_deleted = |last: &mut Kept| {
+            let track = last.track.as_ref();
+            !last.saved.path().exists() && track.is_some_and(Track::is_deleted)
+        };
+        if (self.rules.forgets)()
+            && let Some(last) = self.last.take_if(is_deleted)
+        {
+            self.watch.discard(last.number);
+        }
     }
 
     /// The last picture isn't this one anymore. If nobody has checked it, it's
@@ -479,13 +507,20 @@ where
             picture: Arc::clone(&picture.original),
             made: picture.time,
             saved: Saved::new(path),
+            track: None,
             is_checked: true,
             hidden: None,
         })
     }
 
-    /// Lets the others know where the original of the last picture is.
-    fn publish(&self) {
+    /// Lets the others know where the original of the last picture is, and
+    /// keeps track of its file, which may be another one by now.
+    fn publish(&mut self) {
+        if let Some(last) = &mut self.last
+            && let Some(track) = Track::of(last.saved.path())
+        {
+            last.track = Some(track);
+        }
         let last = self.last.as_ref();
         let last = last.map(|last| (last.number, last.saved.original()));
         let mut known = lock(&self.files.known);
@@ -576,6 +611,7 @@ mod tests {
         news: Receiver<News>,
         keep: Arc<Mutex<Keep>>,
         asks_first: Arc<AtomicBool>,
+        forgets: Arc<AtomicBool>,
     }
 
     impl Test {
@@ -594,15 +630,17 @@ mod tests {
                 tell.send(news).unwrap();
             };
             let (keep, asks_first) = (Arc::default(), Arc::new(AtomicBool::new(false)));
+            let forgets = Arc::new(AtomicBool::new(true));
             let asks = {
                 let asks_first = Arc::clone(&asks_first);
                 move || asks_first.load(Ordering::SeqCst)
             };
             let watch = Watch::start(LIMITS, asks.clone(), checker, tell).unwrap();
-            let keeps = Arc::clone(&keep);
+            let (keeps, forgetting) = (Arc::clone(&keep), Arc::clone(&forgets));
             let rules = Rules {
                 keep: Box::new(move || *lock(&keeps)),
                 asks_first: Box::new(asks),
+                forgets: Box::new(move || forgetting.load(Ordering::SeqCst)),
                 tell: Box::new(|| {}),
                 limit: Duration::from_secs(2),
             };
@@ -617,6 +655,7 @@ mod tests {
                 news,
                 keep,
                 asks_first,
+                forgets,
             }
         }
 
@@ -787,6 +826,46 @@ mod tests {
             test.watch.bring_back();
             test.is_quiet();
             assert!(shows("a.png", &without(&shot, &[1])));
+        });
+    }
+
+    #[test]
+    fn a_screenshot_is_forgotten_when_its_file_is_deleted() {
+        apart(|| {
+            let test = Test::new();
+            let is_there = || Open::by(test.window).picture().is_some();
+            let known = || lock(&test.files.known).last.clone();
+            // One with nothing private in it, and one with something
+            for (color, news) in [(FINE, News::Fine), (PRIVATE, News::Hidden(2))] {
+                for (forgets, number) in [(false, 0), (true, 50)] {
+                    let shot = another(color, number);
+                    test.forgets.store(forgets, Ordering::SeqCst);
+                    test.copy(&shot);
+                    assert_eq!(test.next_news(), news);
+                    test.save(&[("a.png", &shot)]);
+                    test.until(|| {
+                        known().is_some_and(|(number, original)| {
+                            number == test.number() && original.is_some()
+                        })
+                    });
+                    // With another name, it's still there.
+                    fs::rename(at("a.png"), at("b.png")).unwrap();
+                    test.files.add(vec![]);
+                    test.is_quiet();
+                    assert!(is_there());
+                    fs::remove_file(at("b.png")).unwrap();
+                    test.files.add(vec![]);
+                    if forgets {
+                        assert_eq!(test.next_news(), News::Deleted);
+                        assert!(matches!(test.watch.last(), Last::Other));
+                    } else {
+                        test.is_quiet();
+                        Open::by(test.window).clear().unwrap();
+                        assert_eq!(test.next_news(), News::Over);
+                    }
+                    assert!(!is_there());
+                }
+            }
         });
     }
 

@@ -4,7 +4,7 @@ SnipScrub doesn't collect anything, and sends nothing anywhere. It makes no netw
 
 What it looks at, on your PC:
 
-- **Pictures you copy**, and new ones in Windows' Screenshots folder. It looks for passwords, keys and personal info in them, and hides what it finds. It keeps the last one in memory, so you can undo that, until you copy the next one or quit.
+- **Pictures you copy**, and new ones in Windows' Screenshots folder. It looks for passwords, keys and personal info in them, and hides what it finds. It keeps the last one in memory, so you can undo that, until you copy the next one, delete its file or quit.
 
 What it saves, on your PC:
 

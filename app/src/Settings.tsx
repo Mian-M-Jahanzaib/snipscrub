@@ -117,6 +117,26 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
             </Option>
           </fieldset>
           <fieldset>
+            <legend>When you delete the file of a screenshot</legend>
+            <Option
+              group="deleted"
+              title="Forget the screenshot"
+              chosen={!settings.keepDeleted}
+              onChoose={() => change({ keepDeleted: false })}
+            >
+              It goes off the clipboard too, and this window stops showing it.
+              Only Windows' clipboard history (Win+V) may still have it.
+            </Option>
+            <Option
+              group="deleted"
+              title="Keep it on the clipboard"
+              chosen={settings.keepDeleted}
+              onChoose={() => change({ keepDeleted: true })}
+            >
+              You can still paste it, until you copy something else.
+            </Option>
+          </fieldset>
+          <fieldset>
             <legend>When you sign in to Windows</legend>
             <label>
               <input
