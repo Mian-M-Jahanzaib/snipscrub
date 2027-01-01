@@ -1,7 +1,7 @@
 //! The icon in the notification area, and its menu.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::watch::{News, Place, Watch};
@@ -18,10 +18,12 @@ const QUIT: &str = "quit";
 /// The longest text Windows shows for an icon.
 const TOOLTIP: usize = 127;
 
-/// The icon in the notification area, and the menu item that depends on what
-/// happened last.
+/// What changes about the icon in the notification area. The icon itself is
+/// Tauri's alone: it only takes it away at the end if nobody else has it, and
+/// Windows 10 would go on showing it.
 pub struct Tray<R: Runtime> {
-    icon: TrayIcon<R>,
+    app: AppHandle<R>,
+    /// The menu item that depends on what happened last
     bring_back: MenuItem<R>,
 }
 
@@ -58,14 +60,17 @@ impl<R: Runtime> Tray<R> {
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone());
         }
+        tray.build(app)?;
         Ok(Self {
-            icon: tray.build(app)?,
+            app: app.clone(),
             bring_back,
         })
     }
 
     pub fn show(&self, news: &News) {
-        let _ = self.icon.set_tooltip(Some(tooltip(news)));
+        if let Some(icon) = self.app.tray_by_id(ICON) {
+            let _ = icon.set_tooltip(Some(tooltip(news)));
+        }
         let is_away = matches!(news.place(), Place::Memory | Place::Away) && *news != News::Over;
         let _ = self.bring_back.set_enabled(is_away);
     }
