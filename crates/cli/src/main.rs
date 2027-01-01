@@ -197,7 +197,7 @@ fn clean(path: &Path, out: &Path, words: &WordList, keep_unreadable: bool) -> Re
     let mut cleaned = clean(&reader, &image, words).context("nothing was written")?;
     let ms = started.elapsed().as_millis();
     if !keep_unreadable {
-        burn::paint(&mut cleaned.image, &cleaned.unreadable);
+        cleaned.hide_unreadable();
     }
     std::fs::write(out, burn::to_png(&cleaned.image)?)
         .with_context(|| format!("couldn't write {}", out.display()))?;

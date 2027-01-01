@@ -12,6 +12,7 @@ pub mod ink;
 pub mod model;
 #[cfg(windows)]
 pub mod read;
+pub mod room;
 #[cfg(windows)]
 pub mod speed;
 #[cfg(windows)]

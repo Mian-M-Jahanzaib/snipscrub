@@ -4,7 +4,7 @@ use image::RgbaImage;
 
 use crate::detect::{Finding, WordList, detect};
 use crate::read::{Notes, ReadError, Reader};
-use crate::{Reading, Rect, burn, verify};
+use crate::{Reading, Rect, burn, room, verify};
 
 /// How many times the painted image is looked at again. Each time, whatever
 /// still shows is painted over too. One look finds what the first reading
@@ -16,11 +16,20 @@ pub struct Cleaned {
     /// The painted image, with no transparency. Save or send it as
     /// `burn::to_png` makes it.
     pub image: RgbaImage,
-    /// What was painted over.
+    /// What was painted over, with the boxes that were painted.
     pub findings: Vec<Finding>,
-    /// Areas that look like text but couldn't be read. They're not painted
-    /// over: whether to is up to the user.
+    /// The boxes that would hide what looks like text but couldn't be read.
+    /// They're not painted: whether to is up to the user.
     pub unreadable: Vec<Rect>,
+}
+
+impl Cleaned {
+    /// Paints over what couldn't be read, too.
+    pub fn hide_unreadable(&mut self) {
+        for area in &self.unreadable {
+            burn::fill(&mut self.image, area);
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -52,9 +61,9 @@ pub fn clean_and_warn(
     own_words: &WordList,
     warn: impl FnOnce(),
 ) -> Result<Cleaned, CleanError> {
-    let mut image = burn::flatten(image);
+    let original = burn::flatten(image);
     let mut notes = Notes::default();
-    let lines = reader.first_pass(&image, 1.0)?;
+    let lines = reader.first_pass(&original, 1.0)?;
     let look = Reading {
         lines: lines.clone(),
         ..Reading::default()
@@ -62,27 +71,43 @@ pub fn clean_and_warn(
     if !detect(&look, own_words).is_empty() {
         warn();
     }
-    let mut findings = detect(&reader.fill_in(&image, lines, &mut notes)?, own_words);
-    notes.painted = paint(&mut image, &findings);
-    for _ in 0..LOOKS {
-        let left = verify::look_again(reader, &image, own_words, &findings, &mut notes)?;
+    let reading = reader.fill_in(&original, lines, &mut notes)?;
+    let mut image = original.clone();
+    let mut found = Vec::new();
+    let mut findings = Vec::new();
+    let mut words: Vec<Rect> = reading.words().map(|word| word.rect).collect();
+    let mut more = detect(&reading, own_words);
+    for _ in 0..=LOOKS {
+        for finding in &more {
+            let boxes = with_room(&finding.rects, &original, &words);
+            boxes.iter().for_each(|area| burn::fill(&mut image, area));
+            notes.painted.extend(&boxes);
+            findings.push(Finding {
+                rects: boxes,
+                ..finding.clone()
+            });
+        }
+        found.append(&mut more);
+
+        let left = verify::look_again(reader, &image, own_words, &found, &mut notes)?;
+        words.extend(left.words);
         if left.findings.is_empty() {
             if !verify::is_solid(&image, &notes.painted) {
                 return Err(CleanError::NotSolid);
             }
             return Ok(Cleaned {
+                unreadable: with_room(&left.unreadable, &original, &words),
                 image,
                 findings,
-                unreadable: left.unreadable,
             });
         }
-        notes.painted.extend(paint(&mut image, &left.findings));
-        findings.extend(left.findings);
+        more = left.findings;
     }
     Err(CleanError::StillShows)
 }
 
-fn paint(image: &mut RgbaImage, findings: &[Finding]) -> Vec<Rect> {
-    let boxes: Vec<Rect> = findings.iter().flat_map(|f| f.rects.clone()).collect();
-    burn::paint(image, &boxes)
+/// The boxes that hide what's at `rects`.
+fn with_room(rects: &[Rect], original: &RgbaImage, words: &[Rect]) -> Vec<Rect> {
+    let around = |rect| room::around(rect, original, words);
+    rects.iter().filter_map(around).collect()
 }

@@ -6,12 +6,6 @@ use image::{ExtendedColorType, ImageEncoder, ImageResult, Rgba, RgbaImage};
 
 use crate::Rect;
 
-/// Room painted around each box, as a share of its height and in pixels.
-/// The OCR's boxes fit the text so tightly that the smooth edges of letters
-/// stick out. Less than this left ink around 12 to 57 of the 1,716 values
-/// covered in the generated set; more changed nothing.
-const PADDING: f32 = 0.2;
-const PADDING_PX: f32 = 2.0;
 /// What boxes are painted with. A gray that stands out on both light and
 /// dark windows, so nobody takes a box for an empty spot.
 pub const COLOR: Rgba<u8> = Rgba([110, 118, 129, 255]);
@@ -34,30 +28,8 @@ pub fn flatten(image: &RgbaImage) -> RgbaImage {
     flat
 }
 
-/// Paints over `boxes`, each with some room around it, and returns the
-/// boxes painted, in whole pixels.
-pub fn paint(image: &mut RgbaImage, boxes: &[Rect]) -> Vec<Rect> {
-    let (width, height) = image.dimensions();
-    let with_room = |rect| with_room(rect, width, height);
-    let painted: Vec<Rect> = boxes.iter().filter_map(with_room).collect();
-    painted.iter().for_each(|rect| fill(image, rect));
-    painted
-}
-
-/// What `paint` covers for `rect` in an image of this size, in whole pixels:
-/// nothing if it's outside.
-pub fn with_room(rect: &Rect, width: u32, height: u32) -> Option<Rect> {
-    let room = rect.height * PADDING + PADDING_PX;
-    let (x0, y0, x1, y1) = rect.expand(room).pixel_bounds(width, height);
-    (x1 > x0 && y1 > y0).then(|| Rect {
-        x: x0 as f32,
-        y: y0 as f32,
-        width: (x1 - x0) as f32,
-        height: (y1 - y0) as f32,
-    })
-}
-
 /// Paints over `rect` and not a pixel more, unless it cuts one in two.
+/// `room::around` gives the box to paint for a text.
 pub fn fill(image: &mut RgbaImage, rect: &Rect) {
     let (x0, y0, x1, y1) = rect.pixel_bounds(image.width(), image.height());
     for y in y0..y1 {
@@ -106,12 +78,12 @@ mod tests {
     }
 
     #[test]
-    fn paints_boxes_with_room_and_leaves_the_rest() {
+    fn paints_a_box_and_leaves_the_rest() {
         let original = busy(100, 60);
         let mut image = original.clone();
-        // 10 px high: 2 px of its height and 2 px more on every side.
-        let painted = paint(&mut image, &[rect(20.0, 20.0, 30.0, 10.0)]);
-        assert_eq!(painted, vec![rect(16.0, 16.0, 38.0, 18.0)]);
+        fill(&mut image, &rect(16.0, 16.0, 38.0, 18.0));
+        // Past the edge
+        fill(&mut image, &rect(200.0, 200.0, 10.0, 10.0));
         for (x, y, pixel) in image.enumerate_pixels() {
             let inside = (16..54).contains(&x) && (16..34).contains(&y);
             let want = if inside {
@@ -121,19 +93,6 @@ mod tests {
             };
             assert_eq!(*pixel, want, "at {x},{y}");
         }
-    }
-
-    #[test]
-    fn boxes_at_and_past_the_edges_are_cut_to_the_image() {
-        let mut image = busy(50, 50);
-        let painted = paint(
-            &mut image,
-            &[
-                rect(-20.0, 40.0, 30.0, 10.0),
-                rect(200.0, 200.0, 10.0, 10.0),
-            ],
-        );
-        assert_eq!(painted, vec![rect(0.0, 36.0, 14.0, 14.0)]);
     }
 
     #[test]

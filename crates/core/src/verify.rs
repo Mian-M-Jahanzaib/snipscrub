@@ -16,6 +16,8 @@ pub struct Left {
     /// Areas that look like text but couldn't be read, so the rules never
     /// saw what's in them.
     pub unreadable: Vec<Rect>,
+    /// Where the words are that could.
+    pub words: Vec<Rect>,
 }
 
 /// Reads the painted `image` again and returns what's left in it, besides
@@ -30,6 +32,7 @@ pub fn look_again(
     let reading = reader.read_again(image, notes)?;
     Ok(Left {
         findings: detect_left(&reading, own_words, hidden),
+        words: reading.words().map(|word| word.rect).collect(),
         unreadable: reading.unreadable,
     })
 }
@@ -57,9 +60,9 @@ mod tests {
             width: 20.0,
             height: 10.0,
         };
-        let painted = burn::paint(&mut image, &[text]);
-        assert!(is_solid(&image, &painted));
+        burn::fill(&mut image, &text);
+        assert!(is_solid(&image, &[text]));
         image.put_pixel(15, 12, Rgba([110, 118, 130, 255]));
-        assert!(!is_solid(&image, &painted));
+        assert!(!is_solid(&image, &[text]));
     }
 }

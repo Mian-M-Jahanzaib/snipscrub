@@ -90,7 +90,7 @@ pub fn run(data: &Path, out: &Path, save: bool, only: Option<&str>) -> Result<()
             }
         };
         score.unreadable += cleaned.unreadable.len();
-        burn::paint(&mut cleaned.image, &cleaned.unreadable);
+        cleaned.hide_unreadable();
         if save {
             let png = burn::to_png(&cleaned.image)?;
             fs::write(pictures.join(format!("{}.png", record.id)), png)?;

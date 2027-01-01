@@ -2,8 +2,6 @@
 
 use std::error::Error;
 
-use snipscrub_core::Rect;
-use snipscrub_core::burn;
 use snipscrub_core::clean::clean_and_warn;
 use snipscrub_core::detect::WordList;
 use snipscrub_core::read::Reader;
@@ -36,20 +34,15 @@ fn check(
     if cleaned.findings.is_empty() {
         return Ok(Outcome::Fine);
     }
-    burn::paint(&mut cleaned.image, &cleaned.unreadable);
+    cleaned.hide_unreadable();
 
-    let (width, height) = cleaned.image.dimensions();
-    let boxes = |rects: &[Rect]| -> Vec<Area> {
-        let painted = |rect| burn::with_room(rect, width, height);
-        rects.iter().filter_map(painted).map(Area::from).collect()
-    };
     let findings = cleaned.findings.iter().map(|finding| Found {
         name: name(finding.rule),
-        boxes: boxes(&finding.rects),
+        boxes: finding.rects.iter().copied().map(Area::from).collect(),
     });
     let unreadable = cleaned.unreadable.iter().map(|rect| Found {
         name: UNREADABLE.into(),
-        boxes: boxes(&[*rect]),
+        boxes: vec![Area::from(*rect)],
     });
     let found = in_reading_order(findings.chain(unreadable).collect());
     let clean = Picture::of(&cleaned.image)?;
@@ -82,6 +75,7 @@ mod tests {
     use std::time::Duration;
 
     use image::{Rgba, RgbaImage};
+    use snipscrub_core::burn;
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW,
         DIB_RGB_COLORS, GdiFlush, LOGFONTW, PatBlt, SelectObject, TextOutW, WHITENESS,

@@ -71,10 +71,11 @@ status: in progress
 - [x] Review window (React): a toggle per item, draw your own box, copy or save ([0022](decisions/0022-the-window-only-gets-painted-pixels.md))
 - [x] Keep the web view's crash reports on the PC and delete them, before the review window shows a screenshot ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
 - [x] Only one copy of the app runs at a time: starting it again opens the window of the first
-- [x] Settings: "Ask me first" mode, the personal word list ([0023](decisions/0023-settings-are-a-file-on-this-pc.md))
+- [x] Settings: "Ask me first" mode, the personal word list ([0023](decisions/0023-settings-are-a-file-on-this-pc.md), [0033](decisions/0033-each-of-the-users-words-has-a-field.md))
 - [x] Warning about original copies ([0006](decisions/0006-warn-about-original-copies.md), [0024](decisions/0024-the-window-says-where-else-the-original-is.md))
 - [x] Experiment: delayed clipboard rendering, so a fast paste waits for the redacted image. It works, so the app does that ([0025](decisions/0025-a-quick-paste-waits-for-the-clean-picture.md))
 - [x] Screenshots of the whole desktop: icons aren't painted over as text nobody could read ([0030](decisions/0030-icons-arent-taken-for-text.md))
+- [x] Boxes that stop before the words next to them ([0034](decisions/0034-boxes-stop-before-the-words-next-to-them.md))
 
 Check: a screenshot taken with Win+Shift+S and pasted within one second arrives redacted.
 
