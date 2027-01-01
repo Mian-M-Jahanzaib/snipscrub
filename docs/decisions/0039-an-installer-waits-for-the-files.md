@@ -7,14 +7,17 @@
 
 SnipScrub always runs, so an update has to end it first. Tauri's installer has Windows end every program that has the app's file open, and stops if one of them stays: "Failed to kill SnipScrub. Please close it first then try again".
 
-On a PC with an ARM processor, one of them can be Windows itself. It translates programs made for x64, and has their files open for a moment after they start. No installer can end that service. So SnipScrub had ended, but wasn't updated and didn't run anymore. The uninstaller sometimes left the program's file behind for the same reason.
+On a PC with an ARM processor, one of them can be Windows itself. Its service XtaCache translates programs made for x64, and has their files open for a moment after they start. So SnipScrub had ended, but wasn't updated and didn't run anymore. The uninstaller sometimes left the program's file behind for the same reason.
+
+If the installer has administrator rights, it's worse: Windows then does end that service, and within minutes about one in three of GitHub's ARM machines stood still.
 
 ## Decision
 
-The installer and the uninstaller end the app themselves, and then wait until nothing has one of its files open, for ten seconds at most (`app/src-tauri/installer.nsh`). Tauri's own step comes after that, and finds nothing left to end.
+The installer and the uninstaller end the app themselves, and then wait until nothing has one of its files open, for 30 seconds at most (`app/src-tauri/installer.nsh`). Tauri's own step comes after that, and finds nothing left to end.
 
 - Windows asks the app to end, as it does when somebody signs out. So the app still takes its icon away. Only if it doesn't answer for half a minute is it stopped.
-- If a file is still in use after ten seconds, Tauri's step decides, as before.
+- Windows is told to leave its own service alone.
+- If a file is still in use after 30 seconds, Tauri's step decides, as before.
 
 ## Consequences
 

@@ -23,11 +23,17 @@ Var HadDesktopIcon
 !macroend
 
 ; Ends the app, and waits until nothing uses its files. Tauri's installer ends it too, but
-; gives up if something else uses them. On ARM, that's Windows itself for a moment: it
-; translates new programs for the processor.
+; gives up if something else uses them. On ARM, that's Windows itself for a moment: its
+; service XtaCache translates new programs for the processor.
 !macro EndApp
-  !insertmacro RestartManager_ShutdownFile "$INSTDIR\${MAINBINARYNAME}.exe" $R0
-  ${For} $R0 1 100 ; 10 seconds
+  ; Windows ends whatever has the app's file open, but not that service: without it, other
+  ; programs can hang.
+  !insertmacro RestartManager_StartSession $R0
+  !insertmacro RestartManager_RegisterFile $R0 "$INSTDIR\${MAINBINARYNAME}.exe"
+  System::Call 'RSTRTMGR::RmAddFilter(i $R0, p 0, p 0, w "XtaCache", i 2)' ; 2: RmNoShutdown
+  !insertmacro RestartManager_Shutdown $R0
+  !insertmacro RestartManager_EndSession $R0
+  ${For} $R0 1 300 ; 30 seconds
     StrCpy $R1 0 ; 1 if a file is in use
     FindFirst $R2 $R3 "$INSTDIR\*"
     ${DoUntil} $R3 == ""
