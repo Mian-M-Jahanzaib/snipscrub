@@ -22,15 +22,18 @@ tauri.workspace = true
 tauri-windows = { package = "windows", version = "0.62.2" }
 webview2-com = "0.39.1"
 windows = { workspace = true, features = [
+    "ApplicationModel",
     "ApplicationModel_DataTransfer",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_ErrorReporting",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Shell",

@@ -83,8 +83,8 @@ export default function App() {
       case "none":
         return (
           <Message
-            title="Nothing to review"
-            text="Copy a screenshot, and it shows up here with everything private hidden."
+            title="SnipScrub is on"
+            text="Take a screenshot as you always do. If there's something private in it, SnipScrub hides it before you paste it, and a note in the corner tells you."
             onSettings={openSettings}
           />
         );
@@ -110,8 +110,8 @@ function Message({ title, text, onSettings }: MessageProps) {
       <h1>{title}</h1>
       {text && <p>{text}</p>}
       <p className="hint">
-        Closing this window keeps SnipScrub running. To stop it, choose Quit from
-        the tray icon's menu.
+        You can close this window: SnipScrub keeps running. Its icon is next to
+        the clock, or behind the small arrow there.
       </p>
       <button onClick={onSettings}>Settings</button>
     </main>

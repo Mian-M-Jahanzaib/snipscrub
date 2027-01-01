@@ -1,18 +1,32 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { changeSettings, loadSettings, sentence, type Settings } from "./api";
+import {
+  changeAutostart,
+  changeSettings,
+  loadAutostart,
+  loadSettings,
+  quit,
+  sentence,
+  type Settings,
+} from "./api";
 import Words from "./Words";
 
 /** What the user can set, in a dialog over the rest of the window. */
 export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<Settings>();
+  const [autostart, setAutostart] = useState<boolean>();
   const [trouble, setTrouble] = useState<string>();
   const unsaved = useRef<Settings>(null);
   const saving = useRef(Promise.resolve());
 
   useEffect(() => {
     dialog.current!.showModal();
-    loadSettings().then(setSettings, (error) => setTrouble(sentence(String(error))));
+    // Not on Quit, which comes first.
+    done.current!.focus();
+    const fail = (error: unknown) => setTrouble(sentence(String(error)));
+    loadSettings().then(setSettings, fail);
+    loadAutostart().then(setAutostart, fail);
   }, []);
 
   const change = (part: Partial<Settings>) => {
@@ -31,6 +45,17 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
         setTrouble(`That couldn't be saved: ${error}.`);
       }
     });
+  };
+
+  const startWithWindows = async (on: boolean) => {
+    setAutostart(on);
+    setTrouble(undefined);
+    try {
+      await changeAutostart(on);
+    } catch (error) {
+      setAutostart(!on);
+      setTrouble(`That couldn't be changed: ${error}.`);
+    }
   };
 
   return (
@@ -91,11 +116,25 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
               The file stays as Windows saved it.
             </Option>
           </fieldset>
+          <fieldset>
+            <legend>When you sign in to Windows</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={autostart ?? false}
+                disabled={autostart === undefined}
+                onChange={(event) => startWithWindows(event.target.checked)}
+              />
+              Start SnipScrub
+              <small>While it isn't running, nothing is hidden.</small>
+            </label>
+          </fieldset>
         </div>
       )}
       <footer>
+        <button onClick={quit}>Quit SnipScrub</button>
         <p role="alert">{trouble}</p>
-        <button className="main" onClick={() => dialog.current!.close()}>
+        <button ref={done} className="main" onClick={() => dialog.current!.close()}>
           Done
         </button>
       </footer>

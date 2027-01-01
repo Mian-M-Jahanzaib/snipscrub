@@ -15,6 +15,9 @@
     "allow-show-original",
     "allow-replace-original",
     "allow-settings",
-    "allow-change-settings"
+    "allow-change-settings",
+    "allow-autostart",
+    "allow-change-autostart",
+    "allow-quit"
   ]
 }

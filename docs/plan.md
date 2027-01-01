@@ -85,7 +85,8 @@ Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys):
 
 status: in progress
 
-- [ ] Start with Windows, with a switch for it in the settings
+- [x] Start with Windows, with a switch for it in the settings ([0035](decisions/0035-it-starts-with-windows.md))
+- [x] The first start opens the window, which says that SnipScrub is on ([0035](decisions/0035-it-starts-with-windows.md))
 - [ ] Installer, plus an application for free open-source code signing (SignPath Foundation)
 - [ ] Ship Microsoft's `onnxruntime.dll` next to the program, with its MIT license in the notices ([0009](decisions/0009-line-model-for-code-text.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)

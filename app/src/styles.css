@@ -310,6 +310,7 @@ fieldset small {
   grid-column: 2;
 }
 
+fieldset input[type="checkbox"],
 input[type="radio"] {
   width: 15px;
   height: 15px;

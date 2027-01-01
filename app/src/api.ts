@@ -1,5 +1,5 @@
-// What the pages can ask of the app: the commands in review.rs, settings.rs and
-// notice.rs, all in src-tauri/src.
+// What the pages can ask of the app: the commands in review.rs, settings.rs,
+// autostart.rs, tray.rs and notice.rs, all in src-tauri/src.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -106,6 +106,14 @@ export const loadSettings = () => invoke<Settings>("settings");
 
 export const changeSettings = (settings: Settings) =>
   invoke<void>("change_settings", { settings });
+
+/** Whether Windows starts the app when the user signs in. */
+export const loadAutostart = () => invoke<boolean>("autostart");
+
+export const changeAutostart = (on: boolean) => invoke<void>("change_autostart", { on });
+
+/** Ends the app, and not only the window. */
+export const quit = () => invoke<void>("quit");
 
 /** What a notice says about the last picture. */
 export interface NoticeText {

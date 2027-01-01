@@ -13,6 +13,9 @@ fn main() {
         "replace_original",
         "settings",
         "change_settings",
+        "autostart",
+        "change_autostart",
+        "quit",
         "notice",
         "reply",
     ]);

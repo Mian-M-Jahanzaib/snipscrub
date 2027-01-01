@@ -1,17 +1,18 @@
 //! The SnipScrub tray app.
 //!
-//! It starts with no window, only an icon in the notification area, and watches
-//! the clipboard: a screenshot copied there with something private in it is
-//! swapped for a clean one. A small notice says so, and so does the icon. The
-//! icon's menu brings the original back, opens a window that shows what was
-//! hidden, or quits. Closing a window destroys its web view, so the app idles
-//! without one.
+//! It starts with no window, except for the first time, only an icon in the
+//! notification area, and watches the clipboard: a screenshot copied there with
+//! something private in it is swapped for a clean one. A small notice says so,
+//! and so does the icon. The icon's menu brings the original back, opens a window
+//! that shows what was hidden, or quits. Closing a window destroys its web view,
+//! so the app idles without one.
 
 // Release builds run without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod apart;
+mod autostart;
 mod check;
 mod clipboard;
 mod elsewhere;
@@ -86,12 +87,22 @@ fn run() -> Result<(), Box<dyn Error>> {
             review::replace_original,
             settings::settings,
             settings::change_settings,
+            autostart::autostart,
+            autostart::change_autostart,
+            tray::quit,
             notice::notice,
             notice::reply,
         ])
         .build(tauri::generate_context!())?;
     let folder = app.path().app_local_data_dir()?;
-    let store = Arc::new(Store::open(folder.join("settings.json"))?);
+    let settings = folder.join("settings.json");
+    let first_start = !settings.try_exists()?;
+    let store = Arc::new(Store::open(settings)?);
+    if first_start {
+        // From now on, there's that file.
+        let _ = store.change(|_| ());
+    }
+    autostart::begin(&store, first_start);
     app.manage(Arc::clone(&store));
     let tray = Arc::new(Tray::new(app.handle())?);
     let (watch, files) = watch(app.handle().clone(), store, tray)?;
@@ -99,6 +110,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     app.manage(files);
     let handle = app.handle().clone();
     only_copy.when_another_starts(move || window::open_soon(&handle));
+    if first_start {
+        // Otherwise nobody knows that it runs now, and what it's for.
+        window::open_soon(app.handle());
+    }
 
     app.run(|app, event| match event {
         // Closing the last window asks to exit without a code: stay in the

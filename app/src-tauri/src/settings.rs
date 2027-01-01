@@ -24,6 +24,9 @@ pub struct Settings {
     pub keep: Keep,
     /// The user's own words and phrases, which are hidden too.
     pub words: Vec<String>,
+    /// Whether the user doesn't want Windows to start the app. What Windows
+    /// really does is up to its own settings, too: see `autostart.rs`.
+    pub no_autostart: bool,
 }
 
 /// The settings as they are now, and their file.
@@ -65,12 +68,19 @@ impl Store {
         WordList::new(&self.now().words)
     }
 
+    pub fn may_autostart(&self) -> bool {
+        !self.now().no_autostart
+    }
+
     fn now(&self) -> MutexGuard<'_, Settings> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn change(&self, settings: Settings) -> io::Result<()> {
+    /// Changes them, and writes the file.
+    pub fn change(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settings = self.now().clone();
+        change(&mut settings);
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -95,7 +105,14 @@ pub fn settings(store: State<Arc<Store>>) -> Settings {
 /// Keeps what the user has changed. It counts from the next picture on.
 #[tauri::command(async)]
 pub fn change_settings(store: State<Arc<Store>>, settings: Settings) -> Result<(), String> {
-    store.change(settings).map_err(|error| error.to_string())
+    let change = |now: &mut Settings| {
+        *now = Settings {
+            // The page has another command for that.
+            no_autostart: now.no_autostart,
+            ..settings
+        }
+    };
+    store.change(change).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -116,8 +133,9 @@ mod tests {
                 ask_first,
                 keep: Keep::Clean,
                 words: vec!["Acme".into(), "Project Falcon".into()],
+                no_autostart: ask_first,
             };
-            store.change(settings.clone()).unwrap();
+            store.change(|now| *now = settings.clone()).unwrap();
             assert_eq!(*store.now(), settings);
             assert_eq!(*open().unwrap().now(), settings);
         }
@@ -127,6 +145,7 @@ mod tests {
         let store = open().unwrap();
         assert!(!store.asks_first());
         assert_eq!(store.keep(), Keep::Both);
+        assert!(store.may_autostart());
         assert!(store.words() == WordList::new(["Acme"]));
 
         for broken in ["", "{", r#"{ "words": 5 }"#, r#"{ "keep": "all" }"#] {

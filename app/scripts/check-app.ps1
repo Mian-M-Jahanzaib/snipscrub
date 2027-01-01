@@ -1,5 +1,5 @@
-# Checks the built tray app the way a user would use it: the icon, its menu, the
-# window, closing it, starting the app again, and Quit. While the window is open
+# Checks the built tray app the way a user would use it: the first start, the icon,
+# its menu, the window, closing it, starting the app again, and Quit. While the window is open
 # it also watches for network connections, which there must be none of
 # (docs/decisions/0007, 0011).
 #
@@ -13,8 +13,8 @@ param(
     [int]$Seconds = 20,
     # Also does what would get in the way of somebody who works on this PC: copies
     # pictures with a password on them, saves one in the Screenshots folder for a
-    # moment, takes a screenshot of everything, and clicks on the notice with the
-    # mouse. `npm run check -- -All`
+    # moment, takes a screenshot of everything, clicks on the notice with the mouse,
+    # and has Windows start this copy for a moment. `npm run check -- -All`
     [switch]$All
 )
 $ErrorActionPreference = 'Stop'
@@ -144,10 +144,19 @@ function Select-MenuItem($name) {
     return $at -ge 0
 }
 # What the page in a window has that's called like this.
-function Find-Text($window, $pattern) {
+function Find-Text($window, $pattern, $kind) {
     $root = [Windows.Automation.AutomationElement]::FromHandle($window.Handle)
     $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
-        Where-Object { $_.Current.Name -match $pattern } | Select-Object -First 1
+        Where-Object { $_.Current.Name -match $pattern } |
+        Where-Object { -not $kind -or $_.Current.ControlType.ProgrammaticName -eq "ControlType.$kind" } |
+        Select-Object -First 1
+}
+function Press-Button($window, $name) {
+    $button = Wait-Until { Find-Text $window "^$name$" 'Button' }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Close-Window($window) {
+    [void][Native]::PostMessage($window.Handle, 0x0010 <# WM_CLOSE #>, [IntPtr]0, [IntPtr]0)
 }
 # The web view's processes name the program they belong to.
 function Get-WebViewProcesses {
@@ -211,7 +220,33 @@ function Test-Copying {
     [Windows.Forms.Clipboard]::SetImage((New-Picture ('walrus' + '-0815-' + 'Quartz')))
     Assert-That (-not (Wait-Until { Get-Notice } 5)) 'then a copied password brings no notice'
     Assert-That (Find-Text $window '^1 thing is hidden$') 'as the window shows it'
-    [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+    Close-Window $window
+    [void](Wait-Until { -not (Get-AppWindow) })
+}
+# The switch in the settings, and the list of what Windows starts.
+function Test-Autostart {
+    $list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $listed = { (Get-ItemProperty $list -Name SnipScrub -ErrorAction SilentlyContinue).SnipScrub }
+    $before = & $listed
+    [void](Select-MenuItem 'Open SnipScrub')
+    $window = Wait-Until { Get-AppWindow } 20
+    Press-Button $window 'Settings'
+    $box = Wait-Until { Find-Text $window '^Start SnipScrub' 'CheckBox' }
+    $switch = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    try {
+        if ($switch.Current.ToggleState -eq 'On') { $switch.Toggle() }
+        Assert-That (Wait-Until { -not (& $listed) }) 'with the switch off, Windows doesn''t start it'
+        $switch.Toggle()
+        $command = Wait-Until { & $listed }
+        Assert-That ($command -eq "`"$((Get-Item $Exe).FullName)`"") 'with the switch on, it does'
+    } finally {
+        if ($before) { Set-ItemProperty $list -Name SnipScrub -Value $before }
+        else { Remove-ItemProperty $list -Name SnipScrub -ErrorAction SilentlyContinue }
+    }
+    # The way Windows does it
+    $another = Start-Process -FilePath cmd.exe -ArgumentList "/s /c `"$command`"" -WindowStyle Hidden -PassThru
+    Assert-That ($command -and $another.WaitForExit(10000) -and $another.ExitCode -eq 0) 'what it starts is the app'
+    Close-Window $window
     [void](Wait-Until { -not (Get-AppWindow) })
 }
 # Where the app moves the original of a saved screenshot.
@@ -280,20 +315,33 @@ if ($All) {
     Add-Type -AssemblyName System.Drawing, System.Windows.Forms
     [void][Native]::ScreenshotsFolder()
 }
-$app = Start-Process -FilePath $Exe -PassThru
-$null = $app.Handle # keeps the exit code readable
 $webViewFolder = Join-Path $env:LOCALAPPDATA 'io.github.mian-m-jahanzaib.snipscrub'
+$isFirst = -not (Test-Path (Join-Path $webViewFolder 'settings.json'))
+function Start-App {
+    $script:app = Start-Process -FilePath $Exe -PassThru
+    $null = $app.Handle # keeps the exit code readable
+    $script:tray = Wait-Until { Get-Windows -Hidden | Where-Object { $_.Class -eq 'tray_icon_app' } }
+    $script:iconId = Wait-Until { 1..5 | Where-Object { [Native]::HasIcon($tray.Handle, $_) } | Select-Object -First 1 }
+}
+Start-App
 try {
-    $tray = Wait-Until { Get-Windows -Hidden | Where-Object { $_.Class -eq 'tray_icon_app' } }
-    $iconId = Wait-Until { 1..5 | Where-Object { [Native]::HasIcon($tray.Handle, $_) } | Select-Object -First 1 }
     Assert-That $iconId 'the icon is in the notification area'
+    if ($isFirst) {
+        $window = Wait-Until { Get-AppWindow } 20
+        Assert-That $window 'the first time, it opens its window'
+        Press-Button $window 'Settings'
+        Press-Button $window 'Quit SnipScrub'
+        Assert-That ($app.WaitForExit(10000) -and $app.ExitCode -eq 0) 'Quit in the settings ends it'
+        Start-App
+    }
+    Start-Sleep -Seconds 1
     Assert-That (-not (Get-AppWindow)) 'it starts with no window'
 
     Assert-That (Select-MenuItem 'Open SnipScrub') 'the menu has Open SnipScrub'
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That $window 'it opens the window'
     # It depends on what's on the clipboard.
-    $text = Wait-Until { Find-Text $window '^Nothing |^Checking |^Couldn''t check |^Hide | hidden$' } 20
+    $text = Wait-Until { Find-Text $window '^SnipScrub is on$|^Checking |^Couldn''t check |^Hide | hidden$' } 20
     Assert-That $text 'the window shows its page'
 
     $connections = @{}
@@ -310,7 +358,7 @@ try {
     [void](Select-MenuItem 'Open SnipScrub')
     Start-Sleep -Milliseconds 500
     Assert-That (@(Get-AppWindow).Count -eq 1) 'opening it again shows the same window'
-    [void][Native]::PostMessage($window.Handle, 0x0010 <# WM_CLOSE #>, [IntPtr]0, [IntPtr]0)
+    Close-Window $window
     Assert-That (Wait-Until { -not (Get-AppWindow) -and -not (Get-WebViewProcesses) }) 'closing it ends the web view'
     Assert-That (-not $app.HasExited -and [Native]::HasIcon($tray.Handle, $iconId)) 'the app stays in the tray'
 
@@ -319,13 +367,14 @@ try {
     Assert-That ($another.WaitForExit(10000) -and $another.ExitCode -eq 0) 'another copy ends by itself'
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That $window 'and the first opens its window'
-    [void][Native]::PostMessage($window.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+    Close-Window $window
     Assert-That (Wait-Until { -not (Get-AppWindow) }) 'which closes'
 
     if ($All) {
         Test-Copying
         Test-Saving
         Test-Keys
+        Test-Autostart
     }
 
     Send-IconClick 0x0202

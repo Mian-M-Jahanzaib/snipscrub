@@ -71,6 +71,13 @@ impl<R: Runtime> Tray<R> {
     }
 }
 
+/// The same as the menu's Quit, for the window's page: an icon among many, or
+/// behind an arrow, isn't easy to find.
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
 /// The window behind the icon, as a number. Nobody sees it, and it's there as
 /// long as the app runs.
 pub fn window<R: Runtime>(app: &AppHandle<R>) -> window::Result<isize> {
