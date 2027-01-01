@@ -4,7 +4,7 @@ Milestones run in order; each ends at its check. Target: v0.1 by the end of Marc
 
 ## M1 - Prove the risky parts (weeks 1-2)
 
-status: in progress
+status: done
 
 - [x] Read text with the built-in Windows OCR from Rust (`crates/core`, read step)
 - [x] `snipscrub ocr` prints what was read, with word boxes (`--crop` reads part of an image)
@@ -15,7 +15,7 @@ status: in progress
 - [x] Code fonts: Windows OCR skips or garbles glued `KEY=value` text in Cascadia Mono and Lucida Console, so PaddleOCR's line model reads what it skipped and the parts of lines that may hold secrets ([0009](decisions/0009-line-model-for-code-text.md))
 - [x] First rules: emails, keys of known formats and private keys, matched by shape after look-alike cleanup (`—` to `-`, `Ø` to `0`) ([0010](decisions/0010-rules-match-shapes-in-joined-text.md)); `snipscrub scan` lists what they find
 - [x] A minimal Tauri tray app builds and runs (`app`), and its web view makes no connection of its own ([0011](decisions/0011-the-window-is-local-and-leaves-nothing-behind.md))
-- [ ] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
+- [x] Test screenshots of real Windows apps with fake card numbers and IP addresses (the sample has none)
 
 Check: decisions 0008 and 0009 are accepted, and the first rules find most emails and keys in the sample.
 
@@ -62,7 +62,7 @@ Last measured (2027-01-01, 1x, both passes with the line model):
 
 ## M3 - Tray app (weeks 7-10)
 
-status: in progress
+status: done
 
 - [x] Clipboard listener: a copied picture with something private in it is swapped for a clean one, and the tray menu brings the original back ([0021](decisions/0021-copied-pictures-are-swapped.md), [0029](decisions/0029-other-programs-finish-copying-first.md))
 - [x] A notification with Review and Undo ([0003](decisions/0003-auto-hide-by-default.md), [0027](decisions/0027-the-notice-is-a-window-of-its-own.md))
@@ -79,7 +79,7 @@ status: in progress
 
 Check: a screenshot taken with Win+Shift+S and pasted within one second arrives redacted.
 
-Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys): screenshots taken with PrtScn, Alt+PrtScn and Win+PrtScn arrive redacted if they're pasted 0.4 seconds later or after that. Pasted after 0.15 seconds, one of three was still the original. Win+Shift+S needs somebody who draws the box, so it's still to be tried.
+Last measured (2026-12-31, GitHub's Windows machine, by pressing the real keys): screenshots taken with PrtScn, Alt+PrtScn and Win+PrtScn arrive redacted if they're pasted 0.4 seconds later or after that. Pasted after 0.15 seconds, one of three was still the original. Win+Shift+S needs somebody who draws the box: tried by hand on a laptop, and pasted right away, it arrived redacted too.
 
 ## M4 - v0.1 release (weeks 11-12)
 
