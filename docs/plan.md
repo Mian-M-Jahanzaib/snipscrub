@@ -99,7 +99,7 @@ status: in progress
 - [x] Release on GitHub: [0.1.0](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.0)
 - [ ] winget
 - [ ] Application for free open-source code signing (SignPath Foundation), which asks for a release first
-- [ ] Microsoft Store: an account, the app's page there, and the first version
+- [ ] Microsoft Store: the name is reserved, and GitHub makes the package with it. Left are the app's page there and the first version
 - [ ] Launch posts
 
 Check: a fresh Windows PC installs it and the demo works without reading any docs.

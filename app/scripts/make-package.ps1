@@ -3,9 +3,9 @@
 # (docs/decisions/0037). `npm run package`
 
 param(
-    # Who it's from, as the Partner Center says it once the app has its name there
-    [string]$Name = 'MianMJahanzaib.SnipScrub',
-    [string]$Publisher = 'CN=Mian M. Jahanzaib',
+    # Who it's from, as the Partner Center says it under Product identity
+    [string]$Name = 'MianM.Jahanzaib.SnipScrub',
+    [string]$Publisher = 'CN=747B43E8-B6F6-47A5-8C3C-B95C42006ABE',
     [string]$PublisherName = 'Mian M. Jahanzaib'
 )
 $ErrorActionPreference = 'Stop'

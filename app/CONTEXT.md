@@ -91,6 +91,8 @@ npm run tauri build
 
 `npm run installer` makes an installer of that, in `target\release\bundle\nsis`. It needs `onnxruntime.dll`, `LICENSE` and `ThirdPartyNotices.txt` from the ONNX Runtime ZIP in `target\onnxruntime`. The first time, Tauri downloads NSIS, into `target\.tauri`. After that, `npm run package` makes the package for the Microsoft Store, in `target\store`, with the tools of the Windows SDK.
 
+Both are for trying things. What people get always comes from GitHub's run: a program has the folder names of the PC in it that built it, and so the name of whoever uses that PC.
+
 Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-p snipscrub-app`), Cargo makes a build that still looks for the page on that server, so only use it to check that the code compiles.
 
 ## Outputs
