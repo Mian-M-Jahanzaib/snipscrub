@@ -74,6 +74,7 @@ $window = Get-AppWindow
 Assert-That (Wait-Until { Find-Text $window '^SnipScrub is on$' } 20) 'and says that it''s on'
 Assert-That ([Native]::GetForegroundWindow() -eq $window.Handle) 'it''s in front'
 Assert-That ((Get-Autostart) -eq "`"$exe`"") 'Windows will start it when the user signs in'
+Assert-That (Find-Text $window 'starts with Windows') 'and the window says so'
 Assert-That (Test-Path $startMenu) 'it''s in the Start menu'
 Assert-That (-not (Test-Path $desktop)) 'but not on the desktop'
 $entry = Get-ItemProperty "$windows\Uninstall\SnipScrub"

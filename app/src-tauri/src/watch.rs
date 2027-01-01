@@ -177,6 +177,7 @@ enum Order {
     Settle(u64, Outcome),
     BringBack,
     Last(Sender<Last>),
+    CopyNew(Picture, Sender<Result<()>>),
     Copy(Picture, Checked, Sender<Result<()>>),
     Counts((u32, u32), SystemTime, Sender<bool>),
     Saved(Arc<Picture>, SystemTime, Verdict, bool, Sender<Option<u64>>),
@@ -254,6 +255,12 @@ impl Watch {
 
     pub fn last(&self) -> Last {
         self.ask(Order::Last)
+    }
+
+    /// Copies `picture` as the user would in another program: it's checked, and
+    /// swapped for a clean one.
+    pub fn copy_new(&self, picture: Picture) -> Result<()> {
+        self.ask(|answer| Order::CopyNew(picture, answer))
     }
 
     /// Puts `clean` on the clipboard: what the user's choice, which goes with
@@ -412,6 +419,9 @@ impl Swapper {
             Order::Last(answer) => {
                 let _ = answer.send(self.last());
             }
+            Order::CopyNew(picture, answer) => {
+                let _ = answer.send(self.copy_new(picture));
+            }
             Order::Copy(clean, checked, answer) => {
                 let _ = answer.send(self.copy(&clean, checked));
             }
@@ -426,7 +436,7 @@ impl Swapper {
         }
     }
 
-    /// The clipboard changed: takes a picture on it to be checked.
+    /// The clipboard changed: has a look whether there's a picture on it.
     fn look(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), LOOK_AGAIN) };
         if is_from(self.window) {
@@ -441,6 +451,20 @@ impl Swapper {
             self.forget();
             return;
         };
+        self.take(open, picture);
+    }
+
+    /// Puts a picture there as another program would.
+    fn copy_new(&mut self, picture: Picture) -> Result<()> {
+        let open = Open::by(self.window);
+        open.put(&picture)?;
+        self.take(open, picture);
+        Ok(())
+    }
+
+    /// Takes the picture on the clipboard, which somebody has just copied, to be
+    /// checked.
+    fn take(&mut self, open: Open, picture: Picture) {
         let now = SystemTime::now();
         self.time = now;
         // Most screenshots are saved too, a moment before or after.
@@ -1053,6 +1077,21 @@ mod tests {
             test.copy(&picture_of(PRIVATE));
             assert_eq!(test.next_news(), News::Hidden(3));
             assert!(test.on_clipboard() == Some(picture_of(PRIVATE + 1)));
+            test.ends_with(1);
+        });
+    }
+
+    #[test]
+    fn a_picture_this_program_copies_as_a_new_one_is_checked_too() {
+        apart(|| {
+            let test = Test::new();
+            let copied = test.watch.copy_new(picture_of(PRIVATE));
+            copied.expect("a copy");
+            assert_eq!(test.next_news(), News::Hidden(3));
+            assert!(test.on_clipboard() == Some(picture_of(PRIVATE + 1)));
+            test.watch.bring_back();
+            assert_eq!(test.next_news(), News::Back(Place::Clipboard));
+            assert!(test.on_clipboard() == Some(picture_of(PRIVATE)));
             test.ends_with(1);
         });
     }

@@ -29,7 +29,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/src/check.rs` | cleans a picture for the watch, and lists what was found in it |
 | `src-tauri/src/marks.rs` | what's marked in a picture: what was found, and what the user wants hidden |
 | `src-tauri/src/names.rs` | what the user calls the things the rules find |
-| `src-tauri/src/review.rs` | what the page of the window may ask for: the last picture, its pixels, a copy, a saved file |
+| `src-tauri/src/review.rs` | what the page of the window may ask for: the last picture, its pixels, a copy, a saved file, an example |
 | `src-tauri/src/save.rs` | saves a picture that has no file yet to `Pictures\SnipScrub` |
 | `src-tauri/src/elsewhere.rs` | finds out where else the original of a picture may be |
 | `src-tauri/src/settings.rs` | keeps what the user has set |
@@ -40,6 +40,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 | `src-tauri/installer.conf.json` | what goes into the installer |
 | `src-tauri/installer.nsh` | what it does beyond what Tauri's installers do |
 | `store/AppxManifest.xml` | what the package for the Microsoft Store says about the app |
+| `src-tauri/example.png` | the example: a screenshot of a made-up e-mail |
 | `src-tauri/capabilities/` | which commands a page may call: `main.json` for the window, `notice.json` for the notice |
 | `src/main.tsx` | shows one of the two pages, both in React |
 | `src/App.tsx` | the window's page: shows the last picture, and new ones as they come |
@@ -62,7 +63,7 @@ Do NOT load: `crates/cli/`, `eval/`, or what's generated: `node_modules/`, `dist
 
 What happens in the app:
 
-1. An installed copy starts when the user signs in, with no window, only the tray icon. New icons sit behind the `^` arrow next to the clock until the user drags them out. Only the very first start opens the window, which says that SnipScrub is on.
+1. An installed copy starts when the user signs in, with no window, only the tray icon. New icons sit behind the `^` arrow next to the clock until the user drags them out. Only the very first start opens the window, which says that SnipScrub is on, and that it starts with Windows. As long as there's no picture to show, it offers to copy an example ([0038](../docs/decisions/0038-the-first-window-has-an-example.md)).
 2. A copied picture is checked. If a first quick look finds something private, it's taken off the clipboard at once, and the clean one is put there when it's ready. Whoever pastes before that waits for it, but no longer than four seconds. A picture that can't be checked is taken off too, and so is one whose check takes longer than a minute.
 3. A notice at the bottom left of the screen says what was hidden, for ten seconds, without taking the focus. **Review** opens the window, and **Undo** puts the original back, which stays in memory until the next copy. The icon says how much was hidden too, when the mouse is over it, and **Bring back the original** in its menu does the same as Undo.
 4. The same happens to the file, if the screenshot was saved too, or only saved: two seconds later, a clean one has its place in the Screenshots folder, and the original is in the folder `Originals` in there. Undo brings that back too. The settings say what's kept: both, only the clean one, or only the original.
@@ -106,4 +107,4 @@ Plain `cargo build` in the root folder leaves the app out. Asked for the app (`-
 
 `npm test` and `cargo test -p snipscrub-app` pass; with `SNIPSCRUB_ONNXRUNTIME` set, `cargo test -p snipscrub-app -- --include-ignored` passes too, which copies a screenshot with a password on it. After `npm run tauri build`, `npm run check` ends with "all good": the icon appears, its menu opens the window, the window shows its page and opens no network connection, closing it leaves the app in the tray, starting the app again opens it again, and Quit ends it.
 
-`npm run check -- -All` also copies pictures with a password on them, saves one in the Screenshots folder for a moment, takes a screenshot with Win+PrtScn, and clicks on the notice. That replaces what's on the clipboard and moves the mouse, so it's mostly for GitHub, which runs it on every push.
+`npm run check -- -All` also tries the example, copies pictures with a password on them, saves one in the Screenshots folder for a moment, takes a screenshot with Win+PrtScn, and clicks on the notice. That replaces what's on the clipboard and moves the mouse, so it's mostly for GitHub, which runs it on every push.

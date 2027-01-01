@@ -7,6 +7,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-last-picture",
+    "allow-copy-example",
     "allow-pixels",
     "allow-copy-picture",
     "allow-save-picture",

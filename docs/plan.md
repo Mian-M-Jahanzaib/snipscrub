@@ -87,6 +87,7 @@ status: in progress
 
 - [x] Start with Windows, with a switch for it in the settings ([0035](decisions/0035-it-starts-with-windows.md))
 - [x] The first start opens the window, which says that SnipScrub is on ([0035](decisions/0035-it-starts-with-windows.md))
+- [x] An example to try in that window ([0038](decisions/0038-the-first-window-has-an-example.md))
 - [x] Installer, with Microsoft's `onnxruntime.dll` next to the program and the licenses of everything in it ([0036](decisions/0036-one-installer-with-everything-in-it.md))
 - [x] Package for the Microsoft Store ([0037](decisions/0037-a-package-for-the-microsoft-store.md))
 - [ ] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)

@@ -49,6 +49,9 @@ export type LastPicture = { kind: "none" } | { kind: "unchecked" } | Picture;
 
 export const lastPicture = () => invoke<LastPicture>("last_picture");
 
+/** Copies a made-up screenshot, which goes the way of every other. */
+export const copyExample = () => invoke<void>("copy_example");
+
 /**
  * The pixels of these areas, one after the other, with `hidden` painted over:
  * four bytes each.

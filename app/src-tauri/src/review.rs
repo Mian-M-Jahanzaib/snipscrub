@@ -85,6 +85,14 @@ pub fn last_picture(watch: State<Watch>, review: State<Review>) -> Answer<LastPi
     Ok(answer)
 }
 
+/// Copies a screenshot of a made-up e-mail, to show what SnipScrub does.
+#[tauri::command(async)]
+pub fn copy_example(watch: State<Watch>) -> Answer<()> {
+    let image = image::load_from_memory(include_bytes!("../example.png")).map_err(to_text)?;
+    let picture = Picture::of(&image.into_rgba8()).map_err(to_text)?;
+    watch.copy_new(picture).map_err(to_text)
+}
+
 /// The pixels of these areas, one after the other, with `hidden` painted over:
 /// four bytes each.
 #[tauri::command(async)]

@@ -4,6 +4,7 @@ fn main() {
     // The pages may call these, and only as the files in `capabilities` allow.
     let commands = AppManifest::new().commands(&[
         "last_picture",
+        "copy_example",
         "pixels",
         "copy_picture",
         "save_picture",

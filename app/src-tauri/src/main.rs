@@ -78,6 +78,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .manage(Review::default())
         .invoke_handler(generate_handler![
             review::last_picture,
+            review::copy_example,
             review::pixels,
             review::copy_picture,
             review::save_picture,

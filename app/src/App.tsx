@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { lastPicture, onNews, sentence, type LastPicture } from "./api";
+import {
+  copyExample,
+  lastPicture,
+  loadAutostart,
+  onNews,
+  sentence,
+  type LastPicture,
+} from "./api";
 import Review from "./Review";
 import SettingsDialog from "./Settings";
 
@@ -11,6 +18,7 @@ export default function App() {
   // Whether there's a newer picture, while the user still works on this one.
   const [newer, setNewer] = useState(false);
   const [inSettings, setInSettings] = useState(false);
+  const [autostart, setAutostart] = useState(false);
   // What's true right now, for news that comes at any time.
   const now = useRef({ number: 0, changed: false });
   const loading = useRef(Promise.resolve());
@@ -50,10 +58,20 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [shown, load]);
 
+  useEffect(() => {
+    // The settings can change it. If Windows doesn't say, neither does this page.
+    if (!inSettings) loadAutostart().then(setAutostart, () => {});
+  }, [inSettings]);
+
   const setChanged = useCallback((changed: boolean) => {
     now.current.changed = changed;
   }, []);
 
+  const tryExample = () => {
+    copyExample()
+      .then(load)
+      .catch((error) => setShown({ kind: "failed", why: String(error) }));
+  };
   const openSettings = () => setInSettings(true);
   const page = () => {
     switch (shown?.kind) {
@@ -71,12 +89,19 @@ export default function App() {
           />
         );
       case "unchecked":
-        return <Message title="Checking the picture…" onSettings={openSettings} />;
+        return (
+          <Message
+            title="Checking the picture…"
+            autostart={autostart}
+            onSettings={openSettings}
+          />
+        );
       case "failed":
         return (
           <Message
             title="Can't show the last picture"
             text={sentence(shown.why)}
+            autostart={autostart}
             onSettings={openSettings}
           />
         );
@@ -85,6 +110,8 @@ export default function App() {
           <Message
             title="SnipScrub is on"
             text="Take a screenshot as you always do. If there's something private in it, SnipScrub hides it before you paste it, and a note in the corner tells you."
+            autostart={autostart}
+            onExample={tryExample}
             onSettings={openSettings}
           />
         );
@@ -101,19 +128,32 @@ export default function App() {
 interface MessageProps {
   title: string;
   text?: string;
+  autostart: boolean;
+  onExample?: () => void;
   onSettings: () => void;
 }
 
-function Message({ title, text, onSettings }: MessageProps) {
+function Message({ title, text, autostart, onExample, onSettings }: MessageProps) {
   return (
     <main className="message">
       <h1>{title}</h1>
       {text && <p>{text}</p>}
       <p className="hint">
-        You can close this window: SnipScrub keeps running. Its icon is next to
-        the clock, or behind the small arrow there.
+        {`You can close this window: SnipScrub keeps running${autostart ? ", and starts with Windows" : ""}. `}
+        Its icon is next to the clock, or behind the small arrow there.
       </p>
-      <button onClick={onSettings}>Settings</button>
+      <p className="buttons">
+        {onExample && (
+          <button
+            className="main"
+            title="Copies a screenshot of a made-up e-mail"
+            onClick={onExample}
+          >
+            Try it with an example
+          </button>
+        )}
+        <button onClick={onSettings}>Settings</button>
+      </p>
     </main>
   );
 }

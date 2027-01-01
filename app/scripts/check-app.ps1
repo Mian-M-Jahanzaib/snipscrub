@@ -112,6 +112,24 @@ function Test-Copying {
     Close-Window $window
     [void](Wait-Until { -not (Get-AppWindow) })
 }
+# What the window offers as long as there's no picture.
+function Test-Example {
+    [Windows.Forms.Clipboard]::SetText('not a picture')
+    $front = [Native]::GetForegroundWindow()
+    [void](Select-MenuItem 'Open SnipScrub')
+    $window = Wait-Until { Get-AppWindow } 20
+    # With the mouse: once a button is pressed the way a screen reader does it, the web
+    # view's engine loses the focus when the window closes.
+    Click-On (Wait-Until { Find-Text $window '^Try it with an example$' 'Button' } 20)
+    Assert-That (Wait-Until { Find-Text $window '^5 things are hidden$' } 20) 'the example has five things to hide'
+    Assert-That (-not (Get-Notice)) 'the window says so, and no notice'
+    $example = Get-Saved (Join-Path $PSScriptRoot '..\src-tauri\example.png')
+    $copied = Get-Copied
+    Assert-That ($copied -and $copied -ne $example) 'a clean one is on the clipboard'
+    Close-Window $window
+    # Now somebody would paste it.
+    Assert-That (Wait-Until { [Native]::GetForegroundWindow() -eq $front }) 'closing the window brings the focus back'
+}
 # The switch in the settings, and the list of what Windows starts.
 function Test-Autostart {
     $list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -282,6 +300,7 @@ try {
     Assert-That (Wait-Until { -not (Get-AppWindow) }) 'which closes'
 
     if ($All) {
+        Test-Example
         Test-Copying
         Test-Saving
         Test-Keys
