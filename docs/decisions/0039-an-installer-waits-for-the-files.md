@@ -1,23 +1,20 @@
-# 0039 - An installer waits until nothing uses the app's files
+# 0039 - An installer has the app quit and waits for its files
 
 - Status: accepted
 - Date: 2027-01-01
 
 ## Context
 
-SnipScrub always runs, so an update has to end it first. Tauri's installer has Windows end every program that has the app's file open, and stops if one of them stays: "Failed to kill SnipScrub. Please close it first then try again".
+SnipScrub always runs, so an update has to end it first. Tauri's installer asks Windows which programs have the app's file open, has all of them ended, and gives up if one stays: "Failed to kill SnipScrub. Please close it first then try again".
 
-On a PC with an ARM processor, one of them can be Windows itself. Its service XtaCache translates programs made for x64, and has their files open for a moment after they start. So SnipScrub had ended, but wasn't updated and didn't run anymore. The uninstaller sometimes left the program's file behind for the same reason.
-
-If the installer has administrator rights, it's worse: Windows then does end that service, and within minutes about one in three of GitHub's ARM machines stood still.
+On a PC with an ARM processor, that goes wrong shortly after the app's first start. Windows translates programs made for x64, and has their files open for that moment. So SnipScrub had ended, but wasn't updated and didn't run anymore, and the uninstaller sometimes left the program's file behind. Worse, GitHub's ARM machines often stood still then, and that came from asking Windows about the file: of 20 machines that ended the app again and again, the ten that asked stood still within minutes, and the ten that didn't went on.
 
 ## Decision
 
-The installer and the uninstaller end the app themselves, and then wait until nothing has one of its files open, for 30 seconds at most (`app/src-tauri/installer.nsh`). Tauri's own step comes after that, and finds nothing left to end.
+The installer and the uninstaller tell the app to quit, with an event that it listens for (`app/src-tauri/src/only_copy.rs`). Then they wait until nothing has one of its files open, for 30 seconds at most (`app/src-tauri/installer.nsh`). Tauri's own step comes after that, and finds nothing left to end.
 
-- Windows asks the app to end, as it does when somebody signs out. So the app still takes its icon away. Only if it doesn't answer for half a minute is it stopped.
-- Windows is told to leave its own service alone.
-- If a file is still in use after 30 seconds, Tauri's step decides, as before.
+- The app quits as it does from its menu, so it takes its icon away.
+- If it doesn't quit, or if a file is still in use after 30 seconds, Tauri's step decides, as before.
 
 ## Consequences
 

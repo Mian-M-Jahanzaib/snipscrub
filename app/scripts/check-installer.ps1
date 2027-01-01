@@ -36,7 +36,9 @@ function Invoke-Quietly($file, $options) {
     $ended = $process.WaitForExit(120000)
     # The uninstaller goes on in a copy, as it can't delete the file it runs from.
     [void](Wait-Until { -not (Get-Process | Where-Object { $_.Path -like '*\~nsu*.tmp\*' }) } 120)
-    Assert-That ($ended -and $process.ExitCode -eq 0) "$(Split-Path $file -Leaf) $options takes $([int]$clock.Elapsed.TotalSeconds) seconds"
+    # Half a minute is how long it waits for an app that doesn't quit when it's told to.
+    $seconds = [int]$clock.Elapsed.TotalSeconds
+    Assert-That ($ended -and $process.ExitCode -eq 0 -and $seconds -lt 30) "$(Split-Path $file -Leaf) $options takes $seconds seconds"
 }
 # Takes a picture of a window, with what's around it.
 function Save-Picture($window, $name) {

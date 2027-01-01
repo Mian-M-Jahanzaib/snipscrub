@@ -111,8 +111,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     // After the watch, as this waits for the taskbar. That can take a while when
     // the user has just signed in.
     app.manage(Tray::new(app.handle())?);
-    let handle = app.handle().clone();
-    only_copy.when_another_starts(move || window::open_soon(&handle));
+    let (starting, quitting) = (app.handle().clone(), app.handle().clone());
+    only_copy.listen(
+        move || window::open_soon(&starting),
+        move || quitting.exit(0),
+    );
     if first_start {
         // Otherwise nobody knows that it runs now, and what it's for.
         window::open_soon(app.handle());
