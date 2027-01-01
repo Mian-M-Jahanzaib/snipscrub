@@ -11,7 +11,7 @@
 //!
 //! One rule per file: `email`, `keys` (keys and tokens with a known format),
 //! `private_key`, `ip`, `card`, `iban` (bank accounts), `recovery` (keys of
-//! encrypted drives), `phone`, `login` (URLs and connection strings with a
+//! encrypted drives), `id_number`, `phone`, `login` (URLs and connection strings with a
 //! password in them), `link` (secrets in links), `one_time` (codes in messages),
 //! `named` (secrets that only their name gives away), `noted` (a user and a
 //! password noted down together), `command` (passwords given to commands and
@@ -30,6 +30,7 @@ mod command;
 mod email;
 mod formats;
 mod iban;
+mod id_number;
 mod insert;
 mod ip;
 mod keys;
@@ -107,6 +108,7 @@ const RULES: &[fn(&Text) -> Vec<Match>] = &[
     card::find,
     iban::find,
     recovery::find,
+    id_number::find,
     phone::find,
     login::find,
     one_time::find,
@@ -136,6 +138,8 @@ pub fn detect(reading: &Reading, own_words: &WordList) -> Vec<Finding> {
     let mut hits = private_key::find(&texts, &wraps);
     hits.extend(in_runs(&texts, &wraps, own_words));
     hits.extend(named::find_apart(&texts, &wraps));
+    hits.extend(one_time::find_apart(&texts));
+    hits.extend(card::find_apart(&texts));
     hits.extend(insert::find(&texts));
     hits.extend(table::find(&texts, &hits));
     hits.extend(named::find_again(&texts, &wraps, &hits));

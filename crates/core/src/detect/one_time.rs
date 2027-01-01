@@ -1,10 +1,12 @@
 //! Codes that are sent to somebody who signs in, in the words such messages
 //! use: `482913 is your Shop verification code`, `Your Shop code: 482-913`
-//! (docs/decisions/0042). `named` finds those that only follow their name:
-//! `Verification code: 482913`.
+//! (docs/decisions/0042). In emails, the code is often by itself below that.
+//! `named` finds those that only follow their name: `Verification code: 482913`.
 
+use super::named::to_the_right;
 use super::number::{self, digit, space};
-use super::{Match, Text};
+use super::{Hit, Match, SOFT, Text};
+use crate::Rect;
 
 const RULE: &str = "one-time-code";
 /// The OCR reads `OTP` as `OT P` at times.
@@ -14,6 +16,16 @@ const YOUR: &[&str] = &["your", "dein", "ihr", "ton", "votre", "je", "uw"];
 const IS: &[&str] = &["is", "as", "ist", "lautet", "est"];
 /// How many words say what the code is for: `your Shop account security code`.
 const BETWEEN: usize = 4;
+/// Words that say a code is for signing in: `Enter this code to verify ...`.
+#[rustfmt::skip]
+const SIGN_IN: &[&str] = &[
+    "2fa", "access", "authentication", "backup", "confirm", "confirmation", "login", "recovery",
+    "reset", "security", "sign", "signin", "time", "verification", "verify",
+];
+/// How far above a code the text about it may be, and how far beside it
+/// that may end, in heights of the code.
+const ABOVE: f32 = 4.0;
+const BESIDE: f32 = 8.0;
 
 pub(super) fn find(text: &Text) -> Vec<Match> {
     let c = &text.chars;
@@ -28,6 +40,69 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         at = end.unwrap_or(at + 1);
     }
     found
+}
+
+/// Codes that are all there is in a run of text, where the one above or to
+/// the left says what it is.
+pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
+    apart(texts, RULE, names_code, is_code)
+}
+
+/// What `rule` finds in runs of text that are a value by themselves, if the
+/// one above or to the left names it.
+pub(super) fn apart(
+    texts: &[Text],
+    rule: &'static str,
+    names: fn(&[char]) -> bool,
+    is_value: fn(&[char]) -> bool,
+) -> Vec<Hit> {
+    let names = texts.iter().filter(|text| names(&text.chars));
+    let names: Vec<Rect> = names.filter_map(Text::bounds).collect();
+    let mut hits = Vec::new();
+    for (run, text) in texts.iter().enumerate() {
+        let Some(code) = text.bounds().filter(|_| is_value(&text.chars)) else {
+            continue;
+        };
+        let above = |name: &Rect| {
+            let gap = code.y - name.bottom();
+            let beside = (code.x - name.right()).max(name.x - code.right());
+            (-0.3..ABOVE).contains(&(gap / code.height)) && beside < BESIDE * code.height
+        };
+        if names
+            .iter()
+            .any(|name| above(name) || to_the_right(name, &code).is_some())
+        {
+            hits.push(Hit {
+                rule,
+                parts: vec![(run, 0..text.chars.len())],
+                boxes: None,
+            });
+        }
+    }
+    hits
+}
+
+/// Whether `c` is a code and nothing else. Emails put some space between its
+/// digits at times: `4 8 2 9 1 3`.
+fn is_code(c: &[char]) -> bool {
+    let digits: Vec<&[char]> = c.split(|c| matches!(*c, ' ' | SOFT)).collect();
+    let single = |digits: &&[char]| digits.len() == 1 && digits[0].is_ascii_digit();
+    matches!(digits.len(), 4..=8) && digits.iter().all(single) || end(c, 0) == Some(c.len())
+}
+
+/// Whether `c` is about a code for signing in: `Your verification code is:`,
+/// `Enter this code to sign in`, `PIN`.
+fn names_code(c: &[char]) -> bool {
+    let text: String = c.iter().collect();
+    let split = |c: char| !c.is_alphanumeric();
+    if text.split(split).any(|word| word == "PIN") {
+        return true;
+    }
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split(split).filter(|it| !it.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let once = has(&["password"]) && has(&["one"]) && has(&["time"]);
+    has(&["otp", "passcode"]) || once || has(&["code"]) && (has(YOUR) || has(SIGN_IN))
 }
 
 /// Where four to eight digits starting at `at` end, if there are as many. They
@@ -74,7 +149,7 @@ fn is_named_after(c: &[char], end: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::spaced;
+    use super::super::testing::{layout, spaced};
     use super::*;
 
     fn codes(line: &str) -> Vec<String> {
@@ -103,6 +178,55 @@ mod tests {
         ] {
             assert_eq!(codes(line), [code], "{line}");
         }
+    }
+
+    /// The codes among `lines`, each 25 px below the one before.
+    fn below(lines: &[&str]) -> Vec<String> {
+        let words = lines.iter().map(|line| line.split(' ').collect::<Vec<_>>());
+        let lines: Vec<_> = words
+            .enumerate()
+            .map(|(row, words)| layout(&words, 8.0, row as f32 * 25.0))
+            .collect();
+        let texts: Vec<Text> = lines.iter().map(|line| Text::new(&[line])).collect();
+        let found = find_apart(&texts).into_iter();
+        found
+            .flat_map(|hit| hit.parts)
+            .map(|(run, chars)| texts[run].string(chars))
+            .collect()
+    }
+
+    #[test]
+    fn finds_codes_below_what_they_are_for() {
+        for (name, code) in [
+            ("Your verification code is:", "482913"),
+            ("Enter this code to sign in:", "482 913"),
+            ("Your one-time password", "4 8 2 9 1 3"),
+            ("Use this OTP within ten minutes", "48291376"),
+            ("PIN", "4829"),
+        ] {
+            assert_eq!(
+                below(&["Hello Dana,", name, code, "The Shop"]),
+                [code],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_numbers_below_other_text() {
+        for (above, number) in [
+            ("This code prints", "1024"),
+            ("Your order number", "482913"),
+            ("Pin this message", "2026"),
+            ("Your verification code is on its way", "Order 482913"),
+            ("Your security code", "12"),
+            ("Your security code", "2026-01-04"),
+        ] {
+            assert_eq!(below(&[above, number]), Vec::<String>::new(), "{above}");
+        }
+        // Too far away
+        let far = ["Your security code", "", "", "was sent", "482913"];
+        assert_eq!(below(&far), Vec::<String>::new());
     }
 
     #[test]

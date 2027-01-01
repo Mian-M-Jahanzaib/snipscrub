@@ -93,7 +93,7 @@ status: in progress
 - [x] Tried on other kinds of Windows: Windows 10, ARM processors ([0039](decisions/0039-an-installer-waits-for-the-files.md)), and eight languages ([0040](decisions/0040-letters-that-look-latin-count-as-latin.md))
 - [x] README with a demo GIF and published accuracy numbers (crediting the ScreenLeak benchmark)
 - [x] A screenshot whose file is deleted goes off the clipboard and out of the window too ([0041](decisions/0041-a-deleted-screenshot-is-forgotten.md))
-- [x] Bank account numbers, recovery keys of encrypted drives and codes for signing in are hidden too ([0042](decisions/0042-account-numbers-and-codes-are-hidden-too.md))
+- [x] Bank account numbers, recovery keys of encrypted drives and codes for signing in are hidden too ([0042](decisions/0042-account-numbers-and-codes-are-hidden-too.md)), and ID numbers of three countries ([0043](decisions/0043-id-numbers-with-a-shape-of-their-own.md))
 - [x] An icon of its own
 - [x] Release on GitHub: [0.1.0](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.0)
 - [ ] winget

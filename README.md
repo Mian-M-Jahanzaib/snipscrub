@@ -34,7 +34,7 @@ In the settings, you can add words of your own that are always hidden, such as y
 - **API keys and tokens** in more than 50 known formats, among them AWS, GitHub, Google, Slack and Stripe, and others by the name in front of them
 - **Private keys**, web tokens (JWT), session cookies and the recovery keys of encrypted drives (BitLocker)
 - **Codes for signing in**, such as `482913 is your verification code`
-- **Personal info:** email addresses, phone numbers, IP addresses, and the numbers of cards and bank accounts (IBAN)
+- **Personal info:** email addresses, phone numbers, IP addresses, the numbers of cards and bank accounts (IBAN), and some countries' ID numbers (Pakistan, US, Brazil)
 - **Your own words**
 
 Names, street addresses and faces come after v0.1. Names you put on your list are hidden already.
@@ -46,7 +46,7 @@ Names, street addresses and faces come after v0.1. Names you put on your list ar
 | 30 from the [ScreenLeak](https://github.com/screenpipe/screenleak) benchmark | 39 | 39 | 0 | 0 |
 | 400 made-up ones it wasn't adjusted to | 3,368 | 3,325 | 14 | 29 |
 
-Counted is what's on the list above, except for bank accounts, recovery keys and codes, which came later ([their numbers](docs/decisions/0042-account-numbers-and-codes-are-hidden-too.md)). The 400 also have 1,411 things in them that only look private, such as dates, version numbers and order numbers, and one of those was hidden. A screenshot takes about 0.4 seconds on a laptop, and up to 2.6 if it's big and full of text. On battery, that's about three times as long. [How it's measured](eval/CONTEXT.md)
+Counted is what's on the list above, except for bank accounts, ID numbers, recovery keys and codes, which came later (their numbers are [here](docs/decisions/0042-account-numbers-and-codes-are-hidden-too.md) and [here](docs/decisions/0043-id-numbers-with-a-shape-of-their-own.md)). The 400 also have 1,411 things in them that only look private, such as dates, version numbers and order numbers, and one of those was hidden. A screenshot takes about 0.4 seconds on a laptop, and up to 2.6 if it's big and full of text. On battery, that's about three times as long. [How it's measured](eval/CONTEXT.md)
 
 It reads text in the language of your Windows. Tried in eight of them with 48 more screenshots, it hid between 96% and 99% in English, German, Russian, Greek, Chinese, Japanese and Korean, and 94% in Arabic.
 

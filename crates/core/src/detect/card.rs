@@ -5,8 +5,7 @@
 //! like `card` the check digit may be wrong, as one misread digit makes it.
 //! The code on its back counts after its name: `CVC 123`.
 
-use super::number;
-use super::{Match, SOFT, Text};
+use super::{Hit, Match, SOFT, Text, number, one_time};
 
 pub(super) const RULE: &str = "card-number";
 const CODE: &str = "card-security-code";
@@ -36,6 +35,17 @@ pub(super) fn find(text: &Text) -> Vec<Match> {
         }
     }
     found
+}
+
+/// The code of a card in a form, where its name is above it or to the left.
+pub(super) fn find_apart(texts: &[Text]) -> Vec<Hit> {
+    let names = |c: &[char]| {
+        let words = number::words_before(c, c.len(), 2);
+        let security = words == ["code", "security"];
+        security || words.iter().any(|word| CODE_NAMES.contains(&word.as_str()))
+    };
+    let is_code = |c: &[char]| matches!(c.len(), 3 | 4) && c.iter().all(char::is_ascii_digit);
+    one_time::apart(texts, CODE, names, is_code)
 }
 
 /// Where a card's security code starting at `at` ends, if one does:
@@ -184,7 +194,7 @@ fn luhn(digits: &[u32]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{glued, spaced};
+    use super::super::testing::{glued, layout, spaced};
     use super::*;
     use crate::Line;
 
@@ -220,6 +230,20 @@ mod tests {
         ] {
             assert_eq!(cards(words), Vec::<String>::new(), "{words:?}");
         }
+    }
+
+    #[test]
+    fn finds_the_code_in_a_form() {
+        let form = |label: &str, value: &str| {
+            let words: Vec<&str> = label.split(' ').collect();
+            let lines = [layout(&words, 8.0, 0.0), layout(&[value], 8.0, 25.0)];
+            let texts: Vec<Text> = lines.iter().map(|line| Text::new(&[line])).collect();
+            find_apart(&texts).len()
+        };
+        assert_eq!(form("CVC", "123"), 1);
+        assert_eq!(form("Security code", "1234"), 1);
+        assert_eq!(form("Order", "1234"), 0);
+        assert_eq!(form("CVC", "08/28"), 0);
     }
 
     /// The networks' published test numbers.

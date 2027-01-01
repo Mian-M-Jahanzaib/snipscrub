@@ -354,7 +354,7 @@ pub(super) fn find_again(texts: &[Text], wraps: &Wraps, hits: &[Hit]) -> Vec<Hit
 }
 
 /// How far `b` is to the right of `a`, if it's on the same row and near.
-fn to_the_right(a: &Rect, b: &Rect) -> Option<f32> {
+pub(super) fn to_the_right(a: &Rect, b: &Rect) -> Option<f32> {
     let shared = a.bottom().min(b.bottom()) - a.y.max(b.y);
     let gap = b.x - a.right();
     let height = a.height.max(b.height);
