@@ -95,7 +95,8 @@ status: in progress
 - [x] A screenshot whose file is deleted goes off the clipboard and out of the window too ([0041](decisions/0041-a-deleted-screenshot-is-forgotten.md))
 - [x] Bank account numbers, recovery keys of encrypted drives and codes for signing in are hidden too ([0042](decisions/0042-account-numbers-and-codes-are-hidden-too.md))
 - [x] An icon of its own
-- [ ] Release on GitHub, then winget
+- [x] Release on GitHub: [0.1.0](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/tag/v0.1.0)
+- [ ] winget
 - [ ] Application for free open-source code signing (SignPath Foundation), which asks for a release first
 - [ ] Microsoft Store: an account, the app's page there, and the first version
 - [ ] Launch posts

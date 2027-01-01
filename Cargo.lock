@@ -2751,7 +2751,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "snipscrub"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2761,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "snipscrub-app"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "image",
  "serde",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "snipscrub-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "image",
  "ort",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "snipscrub-eval"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",

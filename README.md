@@ -4,7 +4,13 @@
 
 ![A screenshot is taken of a settings file full of keys. A small notice says "SnipScrub hid 6 things". The picture that's pasted into a chat has solid boxes over all of them.](docs/pictures/demo.gif)
 
-> **Status:** v0.1 is nearly done, but not released yet. Until it is, you can [build it from source](#build-from-source). What's left is in the [plan](docs/plan.md).
+## Install
+
+Get the installer from the [latest release](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest) (`SnipScrub_..._x64-setup.exe`) and open it. It asks nothing and needs no administrator. After that, take screenshots as you always do.
+
+It isn't signed yet, so Windows may say "Windows protected your PC". If you trust it, click **More info**, then **Run anyway**. GitHub builds it from the code you see here, and each release has a link to that build.
+
+You need Windows 10 or 11. To remove it, go to Windows' Settings > Apps. What's next is in the [plan](docs/plan.md).
 
 ## The problem
 
