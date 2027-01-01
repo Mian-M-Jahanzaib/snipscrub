@@ -19,6 +19,8 @@
     "allow-change-settings",
     "allow-autostart",
     "allow-change-autostart",
+    "allow-about",
+    "allow-open-page",
     "allow-quit"
   ]
 }

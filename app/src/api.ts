@@ -117,6 +117,21 @@ export const loadAutostart = () => invoke<boolean>("autostart");
 
 export const changeAutostart = (on: boolean) => invoke<void>("change_autostart", { on });
 
+export interface About {
+  version: string;
+  /** Then Windows gets newer versions by itself. */
+  fromStore: boolean;
+  /** Whether there's most likely a newer version. */
+  isOld: boolean;
+}
+
+export const loadAbout = () => invoke<About>("about");
+
+export type Page = "newest" | "mistake";
+
+/** Opens a web page in the user's browser. */
+export const openPage = (page: Page) => invoke<void>("open_page", { page });
+
 /** Ends the app, and not only the window. */
 export const quit = () => invoke<void>("quit");
 

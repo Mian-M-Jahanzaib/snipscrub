@@ -10,6 +10,7 @@
 // Release builds run without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 #[cfg(test)]
 mod apart;
 mod autostart;
@@ -18,6 +19,7 @@ mod clipboard;
 mod elsewhere;
 mod engine;
 mod files;
+mod icon;
 mod marks;
 mod names;
 mod notice;
@@ -91,6 +93,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             settings::change_settings,
             autostart::autostart,
             autostart::change_autostart,
+            about::about,
+            about::open_page,
             tray::quit,
             notice::notice,
             notice::reply,

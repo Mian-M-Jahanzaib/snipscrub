@@ -8,6 +8,7 @@ import {
   sentence,
   type Settings,
 } from "./api";
+import { Version } from "./About";
 import Words from "./Words";
 
 /** What the user can set, in a dialog over the rest of the window. */
@@ -20,11 +21,11 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   const unsaved = useRef<Settings>(null);
   const saving = useRef(Promise.resolve());
 
+  const fail = (error: unknown) => setTrouble(sentence(String(error)));
   useEffect(() => {
     dialog.current!.showModal();
     // Not on Quit, which comes first.
     done.current!.focus();
-    const fail = (error: unknown) => setTrouble(sentence(String(error)));
     loadSettings().then(setSettings, fail);
     loadAutostart().then(setAutostart, fail);
   }, []);
@@ -149,6 +150,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
               <small>While it isn't running, nothing is hidden.</small>
             </label>
           </fieldset>
+          <Version onError={fail} />
         </div>
       )}
       <footer>

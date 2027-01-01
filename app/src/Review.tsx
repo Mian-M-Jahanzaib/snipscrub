@@ -11,6 +11,7 @@ import {
   type Picture,
   type Place,
 } from "./api";
+import { Careful } from "./About";
 import Elsewhere from "./Elsewhere";
 import { changed, type Mark } from "./geometry";
 import Sheet from "./Sheet";
@@ -198,6 +199,7 @@ export default function Review(props: Props) {
             </li>
           )}
         </ul>
+        <Careful onError={fail} />
         {count > 0 && <Elsewhere number={number} onReplace={replace} onError={fail} />}
         <footer>
           <p role="status">

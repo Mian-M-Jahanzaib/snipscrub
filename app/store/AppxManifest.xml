@@ -27,7 +27,7 @@
     <Application Id="App" Executable="snipscrub-app.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="SnipScrub"
-        Description="Hides passwords, keys and personal info in screenshots before you paste them"
+        Description="Looks for passwords, keys and personal info in your screenshots, and covers what it finds before you paste them"
         BackgroundColor="transparent"
         Square150x150Logo="images\Square150x150Logo.png"
         Square44x44Logo="images\Square44x44Logo.png" />

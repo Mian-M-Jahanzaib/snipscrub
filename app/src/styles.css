@@ -255,6 +255,19 @@ button.link {
   text-decoration: underline;
 }
 
+/* That there may be more, and which version this is */
+
+.careful {
+  margin: 0;
+  padding: 10px 16px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+
+dialog .careful {
+  padding: 0 0 18px;
+}
+
 /* Settings */
 
 dialog {

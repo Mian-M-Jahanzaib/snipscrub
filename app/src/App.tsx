@@ -112,7 +112,7 @@ export default function App() {
         return (
           <Message
             title="SnipScrub is on"
-            text="Take a screenshot as you always do. If there's something private in it, SnipScrub hides it before you paste it, and a note in the corner tells you."
+            text="Take a screenshot as you always do. SnipScrub looks for passwords, keys and personal info in it and covers what it finds, before you paste it. A note in the corner tells you. It can miss something, so have a look before you share."
             autostart={autostart}
             onExample={tryExample}
             onSettings={openSettings}

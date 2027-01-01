@@ -5,7 +5,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::watch::{News, Place, Watch};
-use crate::window;
+use crate::{icon, window};
 
 /// What Tauri knows the icon by.
 const ICON: &str = "main";
@@ -60,7 +60,10 @@ impl<R: Runtime> Tray<R> {
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone());
         }
-        tray.build(app)?;
+        let tray = tray.build(app)?;
+        if let Ok(icon) = icon::for_tray() {
+            tray.with_inner_tray_icon(|tray| tray.set_icon(Some(icon)).is_ok())?;
+        }
         Ok(Self {
             app: app.clone(),
             bring_back,

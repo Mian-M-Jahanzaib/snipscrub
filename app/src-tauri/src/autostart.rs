@@ -91,7 +91,7 @@ fn turn(on: bool) -> Result<()> {
 }
 
 /// Whether the app came as a package, as those from the Microsoft Store do.
-fn is_package() -> bool {
+pub fn is_package() -> bool {
     let mut length = 0;
     unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
 }

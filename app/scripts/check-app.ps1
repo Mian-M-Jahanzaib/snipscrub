@@ -16,7 +16,8 @@ param(
     # Also does what would get in the way of somebody who works on this PC: copies
     # pictures with a password on them, saves one in the Screenshots folder for a
     # moment, takes a screenshot of everything, clicks on its windows with the mouse,
-    # and has Windows start this copy for a moment. `npm run check -- -All`
+    # has Windows start this copy for a moment, and opens a page in the browser.
+    # `npm run check -- -All`
     [switch]$All
 )
 $ErrorActionPreference = 'Stop'
@@ -251,6 +252,21 @@ if ($All) {
     [void][Native]::ScreenshotsFolder()
 }
 $id = 'io.github.mian-m-jahanzaib.snipscrub'
+# The link to the guide for reports. Windows decides what opens it, so this looks for any
+# program that was started with its address.
+function Test-Link {
+    [void](Select-MenuItem 'Open SnipScrub')
+    $window = Wait-Until { Get-AppWindow } 20
+    Press-Button $window 'Settings'
+    [void](Wait-Until { Find-Text $window '^report a mistake$' 'Button' } 20)
+    Press-Button $window 'report a mistake'
+    $address = 'https://github.com/Mian-M-Jahanzaib/snipscrub/blob/main/docs/report-a-mistake.md'
+    $browser = Wait-Until { Get-CimInstance Win32_Process | Where-Object { "$($_.CommandLine)".Contains($address) } } 20
+    Assert-That $browser "a link opens in the browser: $($browser.Name | Select-Object -Unique)"
+    $browser | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Close-Window $window
+    [void](Wait-Until { -not (Get-AppWindow) })
+}
 # Windows keeps what an app in a package writes there with the package.
 $data = if ($Package) { "$env:LOCALAPPDATA\Packages\$Package\LocalCache\Local" } else { $env:LOCALAPPDATA }
 $isFirst = -not (Test-Path "$data\$id\settings.json")
@@ -289,6 +305,9 @@ try {
     Assert-That (Select-MenuItem 'Open SnipScrub') 'the menu has Open SnipScrub'
     $window = Wait-Until { Get-AppWindow } 20
     Assert-That $window 'it opens the window'
+    # WM_GETICON, for the small one in the title bar and the big one for the taskbar
+    $icons = 0, 1 | ForEach-Object { [Native]::SendMessage($window.Handle, 0x007F, [IntPtr]$_, [IntPtr]0) }
+    Assert-That ($icons -notcontains [IntPtr]0 -and $icons[0] -ne $icons[1]) 'which has an icon in both sizes'
     # It depends on what's on the clipboard.
     $pattern = '^SnipScrub is on$|^Checking |^Couldn''t check |^Hide | hidden$|^Nothing private found$'
     $text = Wait-Until { Find-Text $window $pattern } 20
@@ -325,6 +344,7 @@ try {
         Test-Saving
         Test-Keys
         Test-Autostart
+        Test-Link
     }
 
     Send-IconClick 0x0202

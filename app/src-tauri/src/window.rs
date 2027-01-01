@@ -6,11 +6,11 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::engine::{Engine, shorten_menus};
-use crate::notice;
+use crate::{icon, notice};
 
 /// What Tauri knows the window by that shows the last picture.
 pub const NAME: &str = "main";
@@ -82,6 +82,14 @@ pub fn make<R: Runtime>(
         // Browsing data stays in memory, never in the web view's folder on disk.
         .incognito(true);
     let window = dress(window).build()?;
+    let _ = icon::give(&window);
+    let moved = window.clone();
+    window.on_window_event(move |event| {
+        // To a screen where everything has another size
+        if let WindowEvent::ScaleFactorChanged { .. } = event {
+            let _ = icon::give(&moved);
+        }
+    });
     let empty = window.clone();
     window.with_webview(move |view| {
         if let Ok(view) = unsafe { view.controller().CoreWebView2() } {
