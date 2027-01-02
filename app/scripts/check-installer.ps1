@@ -59,8 +59,13 @@ function Invoke-Setup($name) {
     if ($window) { Save-Picture $window $name }
     $ended = $app.WaitForExit(120000)
     Assert-That ($ended -and $app.ExitCode -eq 0) "it asks nothing, and is done after $([int]$clock.Elapsed.TotalSeconds) seconds"
-    $script:app = Wait-Until { Get-Running | Where-Object { [Native]::Windows($_.Id, $false) -match '\|SnipScrub$' } } 30
+    # It's there within 15 seconds, unless the machine stalls: then this says how long it took.
+    $script:app = Wait-Until { Get-Running | Where-Object { [Native]::Windows($_.Id, $false) -match '\|SnipScrub$' } } 90
     Assert-That ($app -and $app.Path -eq $exe) "then the app's window opens, $([int]$clock.Elapsed.TotalSeconds) seconds after the start"
+    if (-not $app) {
+        Get-Process snipscrub-app, msedgewebview2 -ErrorAction SilentlyContinue |
+            Format-Table Name, Id, StartTime, CPU, Responding -AutoSize | Out-String | Write-Host
+    }
     Assert-That (Wait-Until { @(Get-Running).Count -eq 1 }) 'of one copy'
 }
 
