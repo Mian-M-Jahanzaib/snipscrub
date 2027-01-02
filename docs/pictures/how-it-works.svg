@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="172" viewBox="0 0 900 172">
+<rect x="3" y="14" width="124" height="76" rx="12" fill="#3A4150"/>
+<text x="65" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#FFFFFF">Screenshot</text>
+<text x="65" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#FFFFFF">as you always do</text>
+<path d="M132 52h18m-6 -6l6 6l-6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="157" y="14" width="124" height="76" rx="12" fill="#FFC92B"/>
+<text x="219" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#15171C">Read</text>
+<text x="219" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#15171C">the text in it</text>
+<path d="M286 52h18m-6 -6l6 6l-6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="311" y="14" width="124" height="76" rx="12" fill="#FFC92B"/>
+<text x="373" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#15171C">Find</text>
+<text x="373" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#15171C">what's private</text>
+<path d="M440 52h18m-6 -6l6 6l-6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="465" y="14" width="124" height="76" rx="12" fill="#FFC92B"/>
+<text x="527" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#15171C">Cover</text>
+<text x="527" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#15171C">with solid boxes</text>
+<path d="M594 52h18m-6 -6l6 6l-6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="619" y="14" width="124" height="76" rx="12" fill="#FFC92B"/>
+<text x="681" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#15171C">Check</text>
+<text x="681" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#15171C">read it once more</text>
+<path d="M748 52h18m-6 -6l6 6l-6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="773" y="14" width="124" height="76" rx="12" fill="#3A4150"/>
+<text x="835" y="48" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="17" font-weight="600" fill="#FFFFFF">Clipboard</text>
+<text x="835" y="69" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#FFFFFF">ready to paste</text>
+<path d="M681 96v18a10 10 0 0 1 -10 10H537a10 10 0 0 1 -10 -10V98m-6 6l6 -6l6 6" fill="none" stroke="#7D8590" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="604" y="146" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" text-anchor="middle" font-size="13" fill="#7D8590">if something still shows</text>
+</svg>

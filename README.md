@@ -57,7 +57,7 @@ It doesn't look for faces, street addresses, or names that aren't on your list.
 
 ## Results
 
-In a test with 400 generated screenshots that its rules were never adjusted to, SnipScrub covered **3,325 of 3,368 private values: 98.7%**.
+In a test with 400 generated screenshots that its rules were never adjusted to, SnipScrub covered **3,325 of 3,368 private values: 98.7%**. [How this is measured](eval/CONTEXT.md)
 
 | Tested with | Private values | Covered | Partly covered | Missed |
 |---|---|---|---|---|
@@ -72,19 +72,9 @@ In a test with 400 generated screenshots that its rules were never adjusted to, 
 > [!IMPORTANT]
 > These are test results, not a promise. With your screenshots, it can be more or less, so look at a screenshot before you share it. [When it's more likely to miss something](docs/guide.md#when-it-may-miss-something)
 
-[How this is measured](eval/CONTEXT.md)
-
 ## How it works
 
-```mermaid
-flowchart LR
-    A(["Your screenshot"]) --> B["Read the text"]
-    B --> C["Find what's private"]
-    C --> D["Cover it"]
-    D --> E{"Still readable?"}
-    E -- yes --> D
-    E -- no --> F(["Ready to paste"])
-```
+![How it works, in six steps: you take a screenshot as you always do. SnipScrub reads the text in it, finds what's private, covers it with solid boxes, and checks by reading it once more. If something still shows, it covers that too. Then the picture is on the clipboard, ready to paste.](docs/pictures/how-it-works.svg)
 
 1. **Read.** The text recognition that's part of Windows reads the picture. A second model, from PaddleOCR, reads code and small text that the first one skips or gets wrong.
 2. **Find.** Rules look for the formats of known keys, for numbers that add up the way card numbers do, and for hints around a value, such as `password =` in front of it.
