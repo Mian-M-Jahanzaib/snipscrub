@@ -1,110 +1,156 @@
 <div align="center">
 
-<img src="app/src-tauri/icons/128x128@2x.png" width="112" alt="The logo: the corners of a screenshot's selection, and one line of the text in it is blacked out">
+<img src="app/src-tauri/icons/128x128@2x.png" width="112" alt="The SnipScrub logo: the corners of a screenshot's selection, and one line of the text in it is blacked out">
 
 # SnipScrub
 
-**Looks for passwords, keys and personal info in your screenshots, and blacks out what it finds before you paste.**
+**Automatic screenshot redaction for Windows**
 
-For Windows 10 and 11. Free, open source, and it works without the internet.
+Finds passwords, API keys and personal data in your screenshots,<br>and covers them before you paste. Everything happens on your PC.
+
+[![Latest release](https://img.shields.io/github/v/release/Mian-M-Jahanzaib/snipscrub?label=release&color=FFC92B)](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest)
+[![Checks](https://github.com/Mian-M-Jahanzaib/snipscrub/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Mian-M-Jahanzaib/snipscrub/actions/workflows/checks.yml)
+[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)](docs/guide.md#install-it)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 [<img src="docs/pictures/download.svg" width="312" alt="Download for Windows">](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest/download/SnipScrub-Setup.exe)
+
+[Results](#results) · [How it works](#how-it-works) · [Guide](docs/guide.md) · [Roadmap](#status-and-roadmap) · [Contributing](#contributing)
 
 </div>
 
 ![A screenshot is taken of a settings file full of keys. A small notice says "SnipScrub hid 6 things". The picture that's pasted into a chat has solid boxes over all of them.](docs/pictures/demo.gif)
 
-## Install it
+**SnipScrub is a free, open source Windows app that redacts sensitive information in screenshots automatically.** It checks the screenshots you copy for passwords, API keys, tokens, email addresses, card numbers and other private data. What it finds is covered by solid boxes by the time you paste.
 
-1. **[Download SnipScrub](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest/download/SnipScrub-Setup.exe)** (16 MB).
+## The problem
 
-   Does your browser say that the file isn't commonly downloaded? You can keep it: in Edge, click the three dots next to it, then **Keep**, **Show more** and **Keep anyway**. In Chrome, click the warning and choose to keep it.
-2. **Open the file** you got, `SnipScrub-Setup.exe`. It's in your Downloads folder.
-3. **Windows may warn you too**, because SnipScrub is new and not signed yet. Click **More info**, then **Run anyway**. ([Why?](#questions))
+A screenshot is the quickest way to report a bug, ask for help or show your work. It also shows everything else that was on the screen: the `.env` file in the next tab, the token in the address bar, a customer's email address in the corner. Once it's in a chat, a ticket or a public issue, you can't know who has seen it.
 
-   <img src="docs/pictures/install.svg" width="760" alt="Windows' blue warning twice: first with a ring around More info, then with a ring around Run anyway.">
+- **Secrets leak where people work together.** GitGuardian counted [28.65 million new secrets](https://blog.gitguardian.com/the-state-of-secrets-sprawl-2026/) in public GitHub commits in 2025. About 28% of the incidents in its report began outside of code, in tools such as Slack, Jira and Confluence. Those are places where screenshots get pasted, too.
+- **Blurring isn't safe.** The security firm Bishop Fox made a tool that turns pixelated text back into readable text. Its advice is to use solid bars: "[Never use anything else](https://bishopfox.com/blog/unredacter-tool-never-pixelation)."
+- **Checking by hand is easy to forget.** It takes time with every screenshot, and you have to spot the secret yourself.
 
-4. **Done.** A window opens and says "SnipScrub is on". Click **Try it with an example** in it to see what it does.
+## The solution
 
-There's nothing to set up, and it needs no account and no administrator. From now on, it starts together with Windows.
+Take a screenshot the way you always do. SnipScrub checks it between the moment you take it and the moment you paste it.
 
-## Use it
-
-1. **Take a screenshot** as you always do, for example with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>PrtScn</kbd>.
-2. If SnipScrub finds something private in it, **a small notice** says what it covered.
-3. **Paste it.** What it found is covered by solid boxes.
+- **Automatic.** It works with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>PrtScn</kbd> and other tools that copy a screenshot. There's nothing new to learn.
+- **Private.** Your screenshots are read on your PC and never uploaded. There's no account and no telemetry. The app has [no code for going online](docs/decisions/0007-no-network-access.md), and a check looks for it with every change.
+- **Solid.** The boxes replace the pixels, so there's nothing underneath them. SnipScrub [never blurs](docs/decisions/0005-solid-fill-redaction.md).
+- **Yours to control.** A small notice says what was hidden. One click brings the original back, or opens a window where you show, hide and add boxes.
+- **Open about its mistakes.** The [results](#results) below include what it missed.
 
 ![The window shows the covered screenshot, next to a list of what was hidden: an email address, a password, a link with a password and three keys, each with a checkbox.](docs/pictures/window.png)
 
-| If you want to | Do this |
+### What it looks for
+
+| Kind | Examples |
 |---|---|
-| see what it covered, or change it | Click **Review** in the notice, or SnipScrub's icon next to the clock (it may be behind the small arrow there). Then click on a box to show or hide it |
-| cover something it missed | Drag over it in that window, then click **Copy** |
-| have the original back | Click **Undo** in the notice |
-| always hide your name, or a client's | Open the settings (the gear in the window), and add it to **Your own words** |
-| decide yourself each time | Choose **Ask me first** in the settings |
-| choose what happens to the original files | Choose in the settings: keep both, only the clean one or only the original |
-| remove it | Go to Windows' Settings > Apps > Installed apps > SnipScrub > Uninstall |
+| Passwords | In settings files, commands, code, tables and messages, and logins inside links |
+| Keys and tokens | More than 50 known formats, among them AWS, GitHub, Google, Slack and Stripe. Also private keys, web tokens (JWT) and session cookies |
+| Codes | Codes for signing in, and BitLocker recovery keys |
+| Personal data (PII) | Email addresses, phone numbers, IP addresses, card numbers, bank account numbers (IBAN), and ID numbers from the US (SSN), Brazil (CPF) and Pakistan (CNIC) |
+| Your own words | Names, clients or projects, from a list that stays on your PC |
 
-## What it looks for
+It doesn't look for faces, street addresses, or names that aren't on your list.
 
-- **Passwords** in settings files, commands, code, tables and messages, and links with a login in them
-- **Keys and tokens** of websites and programs, in more than 50 known formats, among them AWS, GitHub, Google, Slack and Stripe
-- **Private keys**, web tokens (JWT), session cookies and BitLocker recovery keys
-- **Codes for signing in**, such as `482913 is your verification code`
-- **Personal info:** email addresses, phone numbers, IP addresses, card and bank account numbers (IBAN), and ID numbers from Pakistan, the US and Brazil
-- **Your own words**
+## Results
 
-It doesn't look for names, street addresses and faces yet. Names on your own list are covered.
+In a test with 400 generated screenshots that its rules were never adjusted to, SnipScrub covered **3,325 of 3,368 private values: 98.7%**.
 
-## How much it finds
-
-**Most things, but not everything. So always look at a screenshot before you share it.**
-
-| Tested with | Private things in them | Covered | Partly covered | Missed |
+| Tested with | Private values | Covered | Partly covered | Missed |
 |---|---|---|---|---|
-| 400 made-up screenshots that it wasn't adjusted to | 3,368 | 3,325 (98.7%) | 14 | 29 |
-| 30 from the [ScreenLeak](https://github.com/screenpipe/screenleak) benchmark | 39 | 39 | 0 | 0 |
+| 400 generated screenshots | 3,368 | 3,325 (98.7%) | 14 | 29 |
+| 30 pictures from the [ScreenLeak](https://github.com/screenpipe/screenleak) benchmark, which also helped to improve the rules | 39 | 39 | 0 | 0 |
 
-With your screenshots, it can be more or less. The 400 also have 1,411 things that only look private, such as dates and order numbers, and it covered one of those. Bank account numbers, ID numbers, recovery keys and codes came later and aren't in the table: in tests of their own, it found between 94% and 100% of them. [How this is measured](eval/CONTEXT.md)
+- **False alarms:** the 400 screenshots also show 1,411 things that only look private, such as dates and order numbers. It covered one of them.
+- **Speed:** half of the 400 were done within 0.39 seconds, and the slowest took 2.2 seconds, on a laptop that was plugged in.
+- **Languages:** with Windows in eight different languages, it covered between 94% and 99%.
+- **Not in the table:** bank account numbers, ID numbers, recovery keys and sign-in codes came later. In tests of their own, it found between 94% and 100% of them.
 
-It's more likely to miss something
+> [!IMPORTANT]
+> These are test results, not a promise. With your screenshots, it can be more or less, so look at a screenshot before you share it. [When it's more likely to miss something](docs/guide.md#when-it-may-miss-something)
 
-- in tiny or very pale text, and in photos of a screen or a card,
-- if you paste within half a second after the screenshot,
-- in text that isn't in the language of your Windows. In eight languages, it covered between 94% and 99%.
+[How this is measured](eval/CONTEXT.md)
 
-It only checks files in Windows' own Screenshots folder. What another tool copies is checked too, but not the file it saves somewhere else.
+## How it works
 
-## If it makes a mistake
+```mermaid
+flowchart LR
+    A(["Your screenshot"]) --> B["Read the text"]
+    B --> C["Find what's private"]
+    C --> D["Cover it"]
+    D --> E{"Still readable?"}
+    E -- yes --> D
+    E -- no --> F(["Ready to paste"])
+```
 
-Did it miss something, or cover something harmless? Please report it, so the next version does better. **Never send the real screenshot:** [this page](docs/report-a-mistake.md) shows how to do it with made-up values, step by step.
+1. **Read.** The text recognition that's part of Windows reads the picture. A second model, from PaddleOCR, reads code and small text that the first one skips or gets wrong.
+2. **Find.** Rules look for the formats of known keys, for numbers that add up the way card numbers do, and for hints around a value, such as `password =` in front of it.
+3. **Cover.** Solid boxes replace the pixels, and the result is saved as a new picture.
+4. **Check.** SnipScrub reads that picture once more, and covers what still shows.
+
+It's written in Rust, with [Tauri](https://tauri.app) and React for its windows, and [ONNX Runtime](https://onnxruntime.ai) for the second model. The [decision records](docs/decisions/) say why each part is the way it is.
+
+## How it compares
+
+| | SnipScrub | Quick redact in Windows' Snipping Tool | Drawing boxes yourself |
+|---|---|---|---|
+| Starts | By itself | When you choose it, for each screenshot | When you think of it |
+| Looks for | Passwords, keys, codes, personal data and your own words | Email addresses and phone numbers | What you notice |
+| Stays on your PC | Yes | Yes | Depends on your tool |
+| Needs installing | Yes | No, if you have Windows 11 | Depends on your tool |
+
+Quick redact as [Microsoft describes it](https://support.microsoft.com/en-us/windows/use-snipping-tool-to-capture-screenshots-00246869-1843-655f-f220-97299b865f6b), January 2027.
+
+## Get started
+
+1. **[Download SnipScrub](https://github.com/Mian-M-Jahanzaib/snipscrub/releases/latest/download/SnipScrub-Setup.exe)** (16 MB) and open the file. It needs no account and no administrator.
+2. Your browser and Windows may warn you, because SnipScrub is new and not signed yet. The guide shows [what to click](docs/guide.md#install-it), and [how you can check the file](docs/guide.md#questions) first.
+3. Take a screenshot, and paste it.
+
+The [guide](docs/guide.md) has the rest: undo, your own words, settings, updates and how to remove it.
+
+## Status and roadmap
+
+SnipScrub is young: 0.1 is its first public version. It does its main job, and there's a lot left to improve.
+
+- **Now:** screenshots from the clipboard and from Windows' Screenshots folder, a window to change the boxes, your own words
+- **Next:** the Microsoft Store, with automatic updates, then `winget` and a signed installer
+- **Ideas for later:** names and street addresses, and better reading of tiny text and of photos
+
+The [plan](docs/plan.md) has the details.
 
 ## Questions
 
-**Why am I warned about it?**
-Browsers and Windows warn about programs that are new and not signed. A signature is planned. Until then you can check for yourself: GitHub builds the installer from the code on this page, and each release links to that build.
+**Does SnipScrub send my screenshots anywhere?**
+No. It works without the internet, and it has no code for uploading anything. [What it looks at, and what it saves](PRIVACY.md)
 
-**Does it update itself?**
-The one you download here doesn't, because it never goes online. Its settings have a link to the newest version, and it tells you when yours is a few months old. Install the new one over the old one, and your settings stay. A version for the Microsoft Store is on its way: Windows keeps that one up to date by itself.
+**Does it find every password and key?**
+No. In the test above, it missed 29 of 3,368 and covered 14 only partly. So look at a screenshot before you share it, and cover the rest yourself in its window.
 
-**Does anything leave my PC?**
-No. The app has no code for going online, and GitHub checks that with every change. Two links in its window open your browser, but only if you click them. [What it looks at, and what it saves](PRIVACY.md)
+**Does it replace my screenshot tool?**
+No. Keep the one you like: SnipScrub checks the picture when that tool copies it.
 
-**Can somebody make the covered text readable again?**
-The boxes aren't a layer on top: they replace the pixels, and the picture is saved anew. SnipScrub never blurs, because blurred text can sometimes be read again. In the end, it reads the picture once more to check.
+**Is there a version for Mac or Linux?**
+Not at the moment. It builds on the text recognition that's part of Windows.
 
-**What happens to the original?**
-You can have it back until you take the next screenshot. If Windows saved it as a file, it goes to a folder called `Originals` next to the clean one, unless you choose otherwise. If you delete a screenshot, it goes off the clipboard too.
+**What does it cost?**
+Nothing, at home and at work.
 
-## No guarantee
+## Contributing
 
-SnipScrub helps you, but it can't promise to find everything, and what you share stays your decision. It comes as it is, without any warranty, as the [license](LICENSE) says.
+- **It missed something, or covered something harmless?** [Report it with made-up values](docs/report-a-mistake.md), so the next version does better. Never send the real screenshot.
+- **You'd like to work on the code?** [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test it.
+- **You found a security problem?** Please [report it privately](SECURITY.md).
 
-## For developers
+If SnipScrub is useful to you, a star helps others to find it.
 
-It's made with Rust and [Tauri](https://tauri.app). [CONTRIBUTING.md](CONTRIBUTING.md) says how to build it and how to help, the [plan](docs/plan.md) what's next, and the [decisions](docs/decisions/) why things are the way they are. Please report security problems [privately](SECURITY.md).
+## License
 
-Apache 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). The ScreenLeak benchmark is by its [own makers](https://github.com/screenpipe/screenleak), and its data is licensed CC BY 4.0. Everything in the pictures above is made up. Windows and BitLocker are trademarks of Microsoft, and the other names belong to their owners, too. None of them has anything to do with SnipScrub.
+[Apache 2.0](LICENSE). It comes as it is, without any warranty, and what you share stays your decision. [NOTICE](NOTICE) lists the work of others that's in it. The ScreenLeak benchmark is by its [own makers](https://github.com/screenpipe/screenleak), and its data is licensed CC BY 4.0.
+
+Everything in the pictures above is made up. Windows, BitLocker and the other names belong to their owners, and none of them has anything to do with SnipScrub.
 
 Made by [Mian M. Jahanzaib](https://mian-m-jahanzaib.github.io).
